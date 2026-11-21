@@ -507,9 +507,15 @@ class AntichessTablebaseEngine:
     def __init__(self, tablebase_dir: str):
         self.tablebase_dir = tablebase_dir
         self.dll = None
-        dll_path = os.path.join(tablebase_dir, "antichess_tb_api.dll")
-        if not os.path.exists(dll_path):
-            logger.warning("Antichess DLL not found at %s", dll_path)
+        dll_candidates = [
+            os.path.join(tablebase_dir, "antichess_tb_api.dll"),
+            os.path.join("data", "tablebases", "antichess", "antichess_tb_api.dll"),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "tablebases", "antichess", "antichess_tb_api.dll"),
+            r"G:\My Drive\Chess\tablebases\antichess\antichess_tb_api.dll",
+        ]
+        dll_path = next((p for p in dll_candidates if os.path.exists(p)), None)
+        if not dll_path:
+            logger.warning("Antichess DLL not found in %s or default paths", tablebase_dir)
             return
 
         try:
@@ -541,17 +547,22 @@ class AntichessTablebaseEngine:
 
             standard_antichess_dirs = [
                 tablebase_dir,
+                os.path.dirname(os.path.abspath(dll_path)),
                 "data/tablebases/antichess",
-                "data/tablebases",
                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "tablebases", "antichess"),
                 r"G:\My Drive\Chess\tablebases\antichess",
-                r"G:\My Drive\Chess\tablebases",
             ]
             added_dirs = set()
             for adir in standard_antichess_dirs:
                 if adir and os.path.exists(adir):
                     norm = os.path.normpath(os.path.abspath(adir))
                     if norm not in added_dirs:
+                        try:
+                            has_an0 = any(f.endswith(".an0") for f in os.listdir(norm))
+                        except Exception:
+                            has_an0 = False
+                        if not has_an0:
+                            continue
                         added_dirs.add(norm)
                         abs_tb_dir = norm.encode("utf-8")
                         add_res = self.dll.antichess_tb_add_path(abs_tb_dir, len(abs_tb_dir))

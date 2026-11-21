@@ -112,7 +112,6 @@ class TablebaseServerLauncherIo implements TablebaseServerLauncher {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = <String>[
       r'G:\My Drive\Chess\tablebases\atomic',
-      r'G:\My Drive\Chess\tablebases',
       '$cwd\\data\\tablebases\\atomic',
       '$cwd/data/tablebases/atomic',
     ];
@@ -140,7 +139,6 @@ class TablebaseServerLauncherIo implements TablebaseServerLauncher {
     final exeDir = File(Platform.resolvedExecutable).parent.path;
     final candidates = <String>[
       r'G:\My Drive\Chess\tablebases\antichess',
-      r'G:\My Drive\Chess\tablebases',
       '$cwd\\data\\tablebases\\antichess',
       '$cwd/data/tablebases/antichess',
     ];
@@ -158,7 +156,10 @@ class TablebaseServerLauncherIo implements TablebaseServerLauncher {
     candidates.add('$exeDir/data/tablebases/antichess');
 
     for (final candidate in candidates) {
-      if (Directory(candidate).existsSync()) return candidate;
+      if (Directory(candidate).existsSync() &&
+          File('$candidate/antichess_tb_api.dll').existsSync()) {
+        return candidate;
+      }
     }
     return null;
   }

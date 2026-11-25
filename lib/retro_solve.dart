@@ -68,7 +68,7 @@ class HomePage extends StatefulWidget {
   HomePageState createState() => HomePageState();
 }
 
-enum _MoreAction { solve, mateSolver, export_, analyzeGame, exploreHistory, explore1Ply, copyFen, pasteFen, copyMoveHistory, toggleBacksolve, toggleTablebase, toggleAutosolveAfterExplore }
+enum _MoreAction { solve, mateSolver, export_, analyzeGame, exploreHistory, explore1Ply, copyFen, pasteFen, copyMoveHistory, toggleBacksolve, toggleTablebase, toggleAutosolveAfterExplore, skipToLeaf }
 
 class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   StreamSubscription<List<EngineEvaluation>>? _evalSub;
@@ -170,7 +170,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final bool isBoardDisabled =
-        _isExploring || _isAnalyzingGame || _isExploringHistory || _isBatchEvaluating || _isLoadingVariant || _isPickingFile || _isSolving || _isMateSolving;
+        _isExploring || _isAnalyzingGame || _isExploringHistory || _isBatchEvaluating || _isLoadingVariant || _isPickingFile || _isSolving || _isMateSolving || _isSkippingToLeaf;
 
     final lastMove = _controller.game.history.isNotEmpty ? _controller.game.history.last.move : null;
     final lastMoveFrom = lastMove?.fromAlgebraic;
@@ -298,6 +298,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           child: const Text('Explore legal moves (1-ply)'),
         ),
         PopupMenuItem(
+          value: _MoreAction.skipToLeaf,
+          enabled: !isBoardDisabled,
+          child: const Text('Skip to leaf (main line)'),
+        ),
+        PopupMenuItem(
           value: _MoreAction.pasteFen,
           enabled: !isBoardDisabled,
           child: const Text('Paste FEN from clipboard'),
@@ -337,6 +342,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       children: [
         _button("reset", isBoardDisabled ? null : _reset),
         _button("back", isBoardDisabled ? null : _back),
+        _button("skip", isBoardDisabled ? null : _skipToLeaf, tooltip: "Skip to leaf down main line"),
         _button("flip", _flip),
         _button(_isExploring && !_isExploring1Ply ? "stop exploring" : "explore",
             (_isPickingFile || _isExploring1Ply || _isMateSolving || ((_isAnalyzingGame || _isExploringHistory) && !_isExploring)) ? null : _exploreToggle),
@@ -576,6 +582,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   String _solveStatus = "";
   @visibleForTesting
   bool get isSolving => _isSolving;
+
+  bool _isSkippingToLeaf = false;
+  @visibleForTesting
+  bool get isSkippingToLeaf => _isSkippingToLeaf;
 
   bool _isAnalyzingGame = false;
   bool _isPickingFile = false;
@@ -1721,6 +1731,94 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     _controller.undoMove();
   }
 
+  Future<List<Move>> _skipToLeaf() async {
+    if (_isSkippingToLeaf ||
+        _isExploring ||
+        _isAnalyzingGame ||
+        _isExploringHistory ||
+        _isBatchEvaluating ||
+        _isLoadingVariant ||
+        _isPickingFile ||
+        _isSolving ||
+        _isMateSolving) {
+      return [];
+    }
+
+    setState(() {
+      _isSkippingToLeaf = true;
+    });
+
+    try {
+      final visitedBfens = <String>{_controller.game.bfen};
+      final movesToMake = <Move>[];
+      final runningGame = _controller.game.copy();
+
+      while (true) {
+        if (runningGame.gameOver) break;
+
+        final moves = runningGame.generateMoves();
+        if (moves.isEmpty) break;
+
+        final childBfens = <String>[];
+        for (final move in moves) {
+          runningGame.makeMove(move);
+          childBfens.add(runningGame.bfen);
+          runningGame.undo();
+        }
+
+        if (graph is CachedGraph) {
+          await (graph as CachedGraph).prefetchPositions([runningGame.bfen, ...childBfens]);
+        }
+
+        final knownMoves = <({Move move, String childBfen, PositionEval? eval})>[];
+        for (int i = 0; i < moves.length; i++) {
+          final move = moves[i];
+          final childBfen = childBfens[i];
+          final vertex = graph.v[childBfen];
+          if (vertex == null) continue;
+          if (vertex.effectiveEval == null && vertex.links.isEmpty) continue;
+          knownMoves.add((move: move, childBfen: childBfen, eval: vertex.effectiveEval));
+        }
+
+        if (knownMoves.isEmpty) {
+          break; // Leaf reached: no known moves leading from this position
+        }
+
+        // Sort so the best move for the active side comes first
+        knownMoves.sort((a, b) =>
+            PositionEval.compare(a.eval, b.eval, runningGame.turn == white));
+        final best = knownMoves.first;
+
+        // Cycle avoidance: if the best move leads to a position already visited
+        // in this skip sequence, stop before the repetition (do not make the move).
+        if (visitedBfens.contains(best.childBfen)) {
+          print('[skip] Cycle detected: ${best.childBfen} was already visited. Stopping before repetition.');
+          break;
+        }
+
+        visitedBfens.add(best.childBfen);
+        movesToMake.add(best.move);
+        runningGame.makeMove(best.move);
+
+        if (movesToMake.length >= 1000) {
+          print('[skip] Maximum skip depth reached.');
+          break;
+        }
+      }
+
+      if (movesToMake.isNotEmpty && mounted) {
+        _controller.makeMoves(movesToMake);
+      }
+      return movesToMake;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isSkippingToLeaf = false;
+        });
+      }
+    }
+  }
+
   void _reset() {
     if (_isExploring || _isMateSolving) return;
     setState(() {
@@ -1821,6 +1919,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         break;
       case _MoreAction.copyMoveHistory:
         _copyMoveHistoryToClipboard();
+        break;
+      case _MoreAction.skipToLeaf:
+        _skipToLeaf();
         break;
     }
   }
@@ -3566,9 +3667,22 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  _button(text, action) {
+  _button(text, action, {String? tooltip}) {
     var child = Text(text, style: _textStyle);
-    return TextButton(child: child, onPressed: action);
+    final button = TextButton(
+      style: TextButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      onPressed: action,
+      child: child,
+    );
+    if (tooltip != null) {
+      return Tooltip(message: tooltip, child: button);
+    }
+    return button;
   }
 
   _padded(child) {
@@ -4049,6 +4163,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @visibleForTesting
   Future<void> analyzeGame(String pgnText) => _analyzeGame(pgnText);
+
+  @visibleForTesting
+  Future<List<Move>> skipToLeaf() => _skipToLeaf();
 
   @visibleForTesting
   TextEditingController get evalController => _evalController;

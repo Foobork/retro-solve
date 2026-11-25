@@ -42,6 +42,15 @@ class ChessBoardController extends ValueNotifier<Chess> {
     return result;
   }
 
+  /// Makes multiple moves in sequence on the board and notifies listeners once at the end.
+  void makeMoves(Iterable<Move> moves) {
+    if (moves.isEmpty) return;
+    for (final move in moves) {
+      game.makeMove(move);
+    }
+    notifyListeners();
+  }
+
   void undoMove() {
     game.undoMove();
     notifyListeners();

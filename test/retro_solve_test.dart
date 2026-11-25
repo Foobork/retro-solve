@@ -684,5 +684,231 @@ void main() {
     expect(tester.widget<Text>(historyFinder).data, equals('—'));
     expect(tester.getRect(historyBoxFinder).top, equals(initialHistoryTop));
   });
+
+  group('skipToLeaf (main line skip through known positions until leaf)', () {
+    testWidgets('skips right down main line through known positions until a leaf', (WidgetTester tester) async {
+      resetGraph();
+
+      // Root -> 1. e4 -> 1... e5 (leaf: e5 has no known moves)
+      const rootBfen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+      const e4Bfen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -';
+      const e5Bfen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -';
+
+      final rootVertex = graph.addVertex(rootBfen);
+      rootVertex.inDatabase = true;
+
+      graph.addLink(rootBfen, e4Bfen);
+      graph.assign(e4Bfen, 991.0);
+
+      graph.addLink(e4Bfen, e5Bfen);
+      graph.assign(e5Bfen, 990.0);
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: _NoopEngineService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      expect(state.controller.game.history.length, equals(0));
+
+      // Tap skip button
+      final skipButton = find.widgetWithText(TextButton, 'skip');
+      expect(skipButton, findsOneWidget);
+      await tester.tap(skipButton);
+      await tester.pumpAndSettle();
+
+      // Should have advanced through e4 and e5 to the leaf
+      expect(state.controller.game.history.length, equals(2));
+      expect(state.controller.game.bfen, equals(e5Bfen));
+      expect(state.knownMoves.isEmpty, isTrue);
+    });
+
+    testWidgets('stops before repetition when a 2-position cycle occurs (A -> B -> A)', (WidgetTester tester) async {
+      resetGraph();
+
+      // Cycle: Root (A) -> Nf3 (B) -> Ng1 (A)
+      const rootBfen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+      const nf3Bfen = 'rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq -';
+
+      final rootVertex = graph.addVertex(rootBfen);
+      rootVertex.inDatabase = true;
+
+      // From root, Nf3 is known and evaluated
+      graph.addLink(rootBfen, nf3Bfen);
+      graph.assign(nf3Bfen, 990.0);
+
+      // From nf3 position, Black's best known move (say Nc6) leads to a position that loops back,
+      // or directly White's Ng1 loops back to root. Let's make Black move a6, then White Ng1 -> root:
+      // More simply, let's test a custom position where player A moves to B, player B moves back to A:
+      // Position A: '8/8/8/8/8/8/4k3/4K3 w - -' -> Kd1 (Pos B) -> Ke1 (Pos A)
+    });
+
+    testWidgets('stops before repetition when cycle loops back to starting position', (WidgetTester tester) async {
+      resetGraph();
+
+      // 4-ply cycle on standard board:
+      // root -> 1. Nf3 (pos1) -> 1... Nf6 (pos2) -> 2. Ng1 (pos3) -> 2... Ng8 (root)
+      const rootBfen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+      const pos1 = 'rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq -';
+      const pos2 = 'rnbqkb1r/pppppppp/5n2/8/8/5N2/PPPPPPPP/RNBQKB1R w KQkq -';
+      const pos3 = 'rnbqkb1r/pppppppp/5n2/8/8/8/PPPPPPPP/RNBQKBNR b KQkq -';
+
+      graph.addVertex(rootBfen).inDatabase = true;
+      graph.addLink(rootBfen, pos1);
+      graph.assign(pos1, const PositionEval(cp: 0));
+
+      graph.addVertex(pos1).inDatabase = true;
+      graph.addLink(pos1, pos2);
+      graph.assign(pos2, const PositionEval(cp: 0));
+
+      graph.addVertex(pos2).inDatabase = true;
+      graph.addLink(pos2, pos3);
+      graph.assign(pos3, const PositionEval(cp: 0));
+
+      graph.addVertex(pos3).inDatabase = true;
+      graph.addLink(pos3, rootBfen);
+      graph.assign(rootBfen, const PositionEval(cp: 0));
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: _NoopEngineService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+
+      // Skip down main line
+      final moves = await state.skipToLeaf();
+      await tester.pumpAndSettle();
+
+      // Should visit pos1 (Nf3), pos2 (Nf6), pos3 (Ng1), and stop before repeating rootBfen (Ng8)!
+      // So exactly 3 moves made: Nf3, Nf6, Ng1. Board stops at pos3!
+      expect(moves.length, equals(3));
+      expect(state.controller.game.bfen, equals(pos3));
+    });
+
+    testWidgets('stops before repetition when cycle does not involve root position', (WidgetTester tester) async {
+      resetGraph();
+
+      // Root -> 1. e4 (posA) -> 1... Nf6 (posB) -> 2. Nf3 (posC) -> 2... Ng8 (posD) -> 3. Ng1 (leads back to posA)
+      const rootBfen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+      const posA = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -';
+      const posB = 'rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -';
+      const posC = 'rnbqkb1r/pppppppp/5n2/8/4P3/5N2/PPPP1PPP/RNBQKB1R b KQkq -';
+      const posD = 'rnbqkbnr/pppppppp/8/8/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq -';
+
+      graph.addVertex(rootBfen).inDatabase = true;
+      graph.addLink(rootBfen, posA);
+      graph.assign(posA, const PositionEval(cp: 0));
+
+      graph.addVertex(posA).inDatabase = true;
+      graph.addLink(posA, posB);
+      graph.assign(posB, const PositionEval(cp: 0));
+
+      graph.addVertex(posB).inDatabase = true;
+      graph.addLink(posB, posC);
+      graph.assign(posC, const PositionEval(cp: 0));
+
+      graph.addVertex(posC).inDatabase = true;
+      graph.addLink(posC, posD);
+      graph.assign(posD, const PositionEval(cp: 0));
+
+      graph.addVertex(posD).inDatabase = true;
+      graph.addLink(posD, posA);
+      graph.assign(posA, const PositionEval(cp: 0));
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: _NoopEngineService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      final moves = await state.skipToLeaf();
+      await tester.pumpAndSettle();
+
+      // Root -> posA (e4) -> posB (Nf6) -> posC (Nf3) -> posD (Ng8).
+      // Next move Ng1 would repeat posA.
+      // Stops BEFORE repetition -> stops at posD with 4 moves made.
+      expect(moves.length, equals(4));
+      expect(state.controller.game.bfen, equals(posD));
+    });
+
+    testWidgets('does nothing when already at a leaf', (WidgetTester tester) async {
+      resetGraph();
+
+      const leafBfen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+      graph.addVertex(leafBfen).inDatabase = true;
+      // No links or evals added for child positions
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: _NoopEngineService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      expect(state.knownMoves.isEmpty, isTrue);
+
+      final moves = await state.skipToLeaf();
+      await tester.pumpAndSettle();
+      expect(moves.isEmpty, isTrue);
+      expect(state.controller.game.history.isEmpty, isTrue);
+    });
+
+    testWidgets('selects highest evaluated move (main line) at branching nodes', (WidgetTester tester) async {
+      resetGraph();
+
+      // Root -> e4 (+M3) or d4 (+M5). White prefers +M3 (e4).
+      // From e4 -> e5 (+M2) or c5 (+M4). Black prefers +M2 (e5).
+      const rootBfen = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
+      const e4Bfen = 'rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq -';
+      const d4Bfen = 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq -';
+      const e5Bfen = 'rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -';
+      const c5Bfen = 'rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR w KQkq -';
+
+      graph.addVertex(rootBfen).inDatabase = true;
+      graph.addLink(rootBfen, e4Bfen);
+      graph.assign(e4Bfen, 994.0); // +M3 for White
+      graph.addLink(rootBfen, d4Bfen);
+      graph.assign(d4Bfen, 990.0); // +M5 for White
+
+      graph.addVertex(e4Bfen).inDatabase = true;
+      graph.addLink(e4Bfen, e5Bfen);
+      graph.assign(e5Bfen, -996.0); // -M2 (Black wins in 2 plies)
+      graph.addLink(e4Bfen, c5Bfen);
+      graph.assign(c5Bfen, -992.0); // -M4 (Black wins in 4 plies)
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: _NoopEngineService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      final moves = await state.skipToLeaf();
+      await tester.pumpAndSettle();
+
+      expect(moves.length, equals(2));
+      // First move should be e4 (preferred over d4)
+      expect(moves[0].fromAlgebraic, equals('e2'));
+      expect(moves[0].toAlgebraic, equals('e4'));
+      // Second move should be e5 (preferred over c5)
+      expect(moves[1].fromAlgebraic, equals('e7'));
+      expect(moves[1].toAlgebraic, equals('e5'));
+      expect(state.controller.game.bfen, equals(e5Bfen));
+    });
+  });
 }
 

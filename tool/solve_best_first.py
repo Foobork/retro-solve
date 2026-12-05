@@ -118,6 +118,7 @@ class UnattendedBestFirstSolver:
         db_path: str = "data/Atomic.db",
         backup_db_path: Optional[str] = "/home/antigravity/.gemini/Atomic.db",
         tb_dir: str = "data/tablebases/atomic",
+        tb_remote_url: Optional[str] = None,
         engine_binary: str = "./fairy-stockfish",
         nnue_path: str = "atomic-2cf13ff256cc.nnue",
         engine_depth: int = 16,
@@ -127,6 +128,7 @@ class UnattendedBestFirstSolver:
         backtrack_on_any_failure: bool = True,
         status_file: str = "data/best_first_status.json",
         backup_interval_sec: float = 600.0,
+        timeout_minutes: float = 0.0,
         threads: int = 2,
         hash_mb: int = 256,
     ):
@@ -134,6 +136,7 @@ class UnattendedBestFirstSolver:
         self.db_path = db_path
         self.backup_db_path = backup_db_path
         self.tb_dir = tb_dir
+        self.tb_remote_url = tb_remote_url
         self.engine_binary = engine_binary
         self.nnue_path = nnue_path
         self.engine_depth = engine_depth
@@ -143,6 +146,7 @@ class UnattendedBestFirstSolver:
         self.backtrack_on_any_failure = backtrack_on_any_failure
         self.status_file = status_file
         self.backup_interval_sec = backup_interval_sec
+        self.timeout_sec = max(0.0, timeout_minutes * 60.0)
 
         # Connect to local SQLite
         self.conn = sqlite3.connect(self.db_path)
@@ -151,12 +155,20 @@ class UnattendedBestFirstSolver:
         self.conn.execute("PRAGMA cache_size = -64000;")  # 64 MB page cache
         self._ensure_engine_cache_table()
 
-        # Load local .atbd tablebase prober if available
+        # Load local/remote .atbd tablebase prober if available
         self.tb_prober = None
-        if AtomicAtbdProber is not None and os.path.exists(self.tb_dir):
+        if AtomicAtbdProber is not None and (os.path.exists(self.tb_dir) or self.tb_remote_url):
             try:
-                self.tb_prober = AtomicAtbdProber(self.tb_dir)
-                logger.info("Initialized AtomicAtbdProber from %s", self.tb_dir)
+                self.tb_prober = AtomicAtbdProber(
+                    self.tb_dir,
+                    remote_base_url=self.tb_remote_url,
+                    remote_token=os.environ.get("HF_TOKEN"),
+                )
+                logger.info(
+                    "Initialized AtomicAtbdProber (local=%s, remote=%s)",
+                    self.tb_dir,
+                    self.tb_remote_url or "none",
+                )
             except Exception as e:
                 logger.warning("Could not initialize AtomicAtbdProber: %s", e)
 
@@ -857,6 +869,10 @@ class UnattendedBestFirstSolver:
         """
         if self.interrupted:
             return False, "stopped"
+        if self.timeout_sec > 0 and (time.time() - self.start_time) >= self.timeout_sec:
+            logger.warning("Reached timeout of %.1f minutes. Stopping cleanly...", self.timeout_sec / 60.0)
+            self.interrupted = True
+            return False, "timeout"
 
         self.nodes_explored += 1
         bfen = to_bfen(board)
@@ -1258,6 +1274,18 @@ def main():
         help="Seconds between backups to --backup-db (default 900s)",
     )
     parser.add_argument("--tb-dir", type=str, default="data/tablebases/atomic", help="Path to .atbd tablebases")
+    parser.add_argument(
+        "--tb-remote-url",
+        type=str,
+        default=None,
+        help="Optional remote HTTP base URL for .atbd Range probing (e.g. Hugging Face /resolve/main)",
+    )
+    parser.add_argument(
+        "--timeout-minutes",
+        type=float,
+        default=0.0,
+        help="Optional wall-clock timeout in minutes before clean checkpoint exit (0 = unlimited)",
+    )
     parser.add_argument("--engine", type=str, default="./fairy-stockfish", help="Path to Fairy-Stockfish binary")
     parser.add_argument("--nnue", type=str, default="atomic-2cf13ff256cc.nnue", help="Path to Atomic NNUE file")
     parser.add_argument("--depth", type=int, default=16, help="Fairy-Stockfish search depth (default 16)")
@@ -1323,6 +1351,7 @@ def main():
         db_path=args.db,
         backup_db_path=args.backup_db if args.backup_db else None,
         tb_dir=args.tb_dir,
+        tb_remote_url=args.tb_remote_url,
         engine_binary=args.engine,
         nnue_path=args.nnue,
         engine_depth=args.depth,
@@ -1332,6 +1361,7 @@ def main():
         backtrack_on_any_failure=True,
         status_file=args.status_file,
         backup_interval_sec=args.backup_interval,
+        timeout_minutes=args.timeout_minutes,
         threads=args.threads,
         hash_mb=args.hash,
     )

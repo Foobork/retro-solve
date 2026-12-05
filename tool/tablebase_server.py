@@ -22,9 +22,17 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
+import urllib.error
 import uuid
+from collections import OrderedDict
 from http.server import HTTPServer, ThreadingHTTPServer, BaseHTTPRequestHandler
-from typing import Optional, Dict, Any, List, Union
+from typing import Optional, Dict, Any, List, Set, Tuple, Union
+
+try:
+    import requests as _requests
+except ImportError:
+    _requests = None
 
 import chess
 import chess.variant
@@ -67,10 +75,123 @@ ROLE_ORDER = {
 }
 
 
+class _RemoteAtbdFile:
+    """File-like object supporting 1-byte HTTP Range reads against remote .atbd files (e.g. Hugging Face)."""
+
+    def __init__(
+        self,
+        origin_url: str,
+        resolved_url: str,
+        session: Any = None,
+        token: Optional[str] = None,
+        cache_max_entries: int = 100_000,
+    ):
+        self.origin_url = origin_url
+        self.resolved_url = resolved_url
+        self._session = session
+        self._token = token
+        self._pos = 0
+        self._cache: OrderedDict[int, bytes] = OrderedDict()
+        self._cache_max = cache_max_entries
+        self._lock = threading.Lock()
+
+    def seek(self, offset: int) -> int:
+        self._pos = offset
+        return self._pos
+
+    def _auth_headers(self, url: str) -> Dict[str, str]:
+        headers: Dict[str, str] = {}
+        # Only send Bearer token to huggingface.co, not to signed CDN redirect URLs
+        if self._token and "huggingface.co" in url:
+            headers["Authorization"] = f"Bearer {self._token}"
+        return headers
+
+    def _re_resolve(self) -> Optional[str]:
+        headers = self._auth_headers(self.origin_url)
+        try:
+            if self._session is not None:
+                r = self._session.head(self.origin_url, headers=headers, allow_redirects=True, timeout=15)
+                if r.status_code in (200, 206):
+                    self.resolved_url = r.url
+                    return self.resolved_url
+            else:
+                req = urllib.request.Request(self.origin_url, headers=headers, method="HEAD")
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    self.resolved_url = resp.geturl()
+                    return self.resolved_url
+        except Exception as e:
+            logger.warning("Failed to re-resolve remote tablebase URL %s: %s", self.origin_url, e)
+        return None
+
+    def _fetch_range(self, url: str, start: int, end: int) -> Tuple[int, Optional[bytes]]:
+        headers = self._auth_headers(url)
+        headers["Range"] = f"bytes={start}-{end}"
+        if self._session is not None:
+            r = self._session.get(url, headers=headers, allow_redirects=True, timeout=15)
+            if r.status_code in (200, 206):
+                return r.status_code, r.content[: (end - start + 1)]
+            return r.status_code, None
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                return resp.status, resp.read(end - start + 1)
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def read(self, n: int = 1) -> bytes:
+        offset = self._pos
+        self._pos += n
+        if n == 1:
+            with self._lock:
+                cached = self._cache.get(offset)
+                if cached is not None:
+                    self._cache.move_to_end(offset)
+                    return cached
+
+        end = offset + n - 1
+        data: Optional[bytes] = None
+        for attempt in range(2):
+            try:
+                status, body = self._fetch_range(self.resolved_url, offset, end)
+                if status in (200, 206) and body is not None and len(body) == n:
+                    data = body
+                    break
+                if status in (401, 403, 404, 410) and attempt == 0:
+                    # Signed CDN URL may have expired; re-resolve from origin URL
+                    if self._re_resolve():
+                        continue
+                break
+            except Exception as e:
+                if attempt == 0:
+                    self._re_resolve()
+                    continue
+                logger.warning("Remote .atbd range read failed (%s @ %d): %s", self.origin_url, offset, e)
+
+        if data is None:
+            # Return -128 sentinel so AtomicAtbdProber treats it as unknown (None)
+            return b"\x80" * n
+
+        if n == 1:
+            with self._lock:
+                self._cache[offset] = data
+                if len(self._cache) > self._cache_max:
+                    self._cache.popitem(last=False)
+        return data
+
+    def close(self):
+        with self._lock:
+            self._cache.clear()
+
+
 class AtomicAtbdProber:
     """Direct lookup prober for 3-, 4-, and 5-piece Atomic Chess DTW tablebases (.atbd)."""
 
-    def __init__(self, tablebase_dir: Union[str, List[str]] = "data/tablebases/atomic"):
+    def __init__(
+        self,
+        tablebase_dir: Union[str, List[str]] = "data/tablebases/atomic",
+        remote_base_url: Optional[str] = None,
+        remote_token: Optional[str] = None,
+    ):
         dirs = []
         if isinstance(tablebase_dir, list):
             dirs.extend(tablebase_dir)
@@ -93,6 +214,10 @@ class AtomicAtbdProber:
                     dirs.append(norm)
 
         self.tablebase_dirs = dirs
+        self.remote_base_url = remote_base_url.rstrip("/") if remote_base_url else None
+        self.remote_token = remote_token
+        self._http_session = _requests.Session() if (_requests is not None and self.remote_base_url) else None
+        self._remote_missing: Set[str] = set()
         self._files: Dict[str, Any] = {}
         self._file_paths: Dict[str, str] = {}
         for d in dirs:
@@ -103,7 +228,57 @@ class AtomicAtbdProber:
                             self._file_paths[fname] = os.path.join(d, fname)
                 except Exception as e:
                     logger.warning("Could not list tablebase dir %s: %s", d, e)
-        logger.info("AtomicAtbdProber indexed %d .atbd files across %s", len(self._file_paths), dirs)
+        logger.info(
+            "AtomicAtbdProber indexed %d local .atbd files across %s (remote=%s)",
+            len(self._file_paths),
+            dirs,
+            self.remote_base_url or "none",
+        )
+
+    def _get_remote_file(self, fname: str):
+        if not self.remote_base_url or fname in self._remote_missing:
+            return None
+        origin_url = f"{self.remote_base_url}/{fname}"
+        headers: Dict[str, str] = {}
+        if self.remote_token and "huggingface.co" in origin_url:
+            headers["Authorization"] = f"Bearer {self.remote_token}"
+        try:
+            if self._http_session is not None:
+                r = self._http_session.head(origin_url, headers=headers, allow_redirects=True, timeout=15)
+                if r.status_code in (200, 206):
+                    rf = _RemoteAtbdFile(
+                        origin_url=origin_url,
+                        resolved_url=r.url,
+                        session=self._http_session,
+                        token=self.remote_token,
+                    )
+                    self._files[fname] = rf
+                    logger.info("Opened remote tablebase %s (%s)", fname, origin_url)
+                    return rf
+                if r.status_code == 404:
+                    self._remote_missing.add(fname)
+                    return None
+                logger.warning("Remote tablebase HEAD %s returned HTTP %d", origin_url, r.status_code)
+            else:
+                req = urllib.request.Request(origin_url, headers=headers, method="HEAD")
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    rf = _RemoteAtbdFile(
+                        origin_url=origin_url,
+                        resolved_url=resp.geturl(),
+                        session=None,
+                        token=self.remote_token,
+                    )
+                    self._files[fname] = rf
+                    logger.info("Opened remote tablebase %s (%s)", fname, origin_url)
+                    return rf
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                self._remote_missing.add(fname)
+                return None
+            logger.warning("Remote tablebase HEAD %s failed: HTTP %d", origin_url, e.code)
+        except Exception as e:
+            logger.warning("Remote tablebase HEAD %s failed: %s", origin_url, e)
+        return None
 
     def _get_file(self, fname: str):
         f = self._files.get(fname)
@@ -130,10 +305,10 @@ class AtomicAtbdProber:
                         return f_opened
                     except Exception as e:
                         logger.warning("Could not open tablebase file %s: %s", fpath, e)
-        return None
+        return self._get_remote_file(fname)
 
     def is_available(self) -> bool:
-        return len(self._files) > 0 or len(self._file_paths) > 0
+        return len(self._files) > 0 or len(self._file_paths) > 0 or bool(self.remote_base_url)
 
     def close(self):
         for f in self._files.values():
@@ -142,6 +317,12 @@ class AtomicAtbdProber:
             except Exception:
                 pass
         self._files.clear()
+        if self._http_session is not None:
+            try:
+                self._http_session.close()
+            except Exception:
+                pass
+            self._http_session = None
 
     def probe(self, board: chess.variant.AtomicBoard) -> Optional[int]:
         w_pieces = []

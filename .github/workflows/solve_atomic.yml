@@ -39,10 +39,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
           cache: 'pip'
@@ -93,7 +93,7 @@ jobs:
           EOF
 
       - name: Cache 3- and 4-piece Atomic DTW Tablebases (~961 MB)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         id: tb-34-cache
         with:
           path: data/tablebases/atomic
@@ -178,7 +178,7 @@ jobs:
           fi
 
       - name: Upload Solver Status Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: atomic-solver-status-${{ github.run_number }}

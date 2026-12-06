@@ -23,6 +23,19 @@ on:
         description: 'Database filename in Google Drive folder (e.g. Atomic.db)'
         required: true
         default: 'Atomic.db'
+      auto_chain:
+        description: 'Automatically trigger the next run after saving checkpoint (if not finished)'
+        type: boolean
+        required: false
+        default: true
+      remaining_chains:
+        description: 'Max additional chained runs remaining (safety guard; 0 stops after this run)'
+        required: false
+        default: '10'
+
+permissions:
+  actions: write
+  contents: read
 
 concurrency:
   group: "solve-atomic"
@@ -50,37 +63,46 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Install rclone and jq
+      - name: Install rclone, jq, and sqlite3
         run: |
           sudo apt-get update
           sudo apt-get install -y rclone jq curl sqlite3
 
-      - name: Configure rclone via Fresh OAuth Token
+      - name: Create rclone OAuth refresh helper & configure rclone
         env:
           CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: |
+          cat <<'HELPER' > /tmp/refresh_rclone_token.sh
+          #!/usr/bin/env bash
+          set -euo pipefail
           mkdir -p ~/.config/rclone
 
-          RESPONSE=$(curl -s -X POST https://oauth2.googleapis.com/token \
+          RESPONSE=$(curl -fsSL -X POST https://oauth2.googleapis.com/token \
             -d "client_id=${CLIENT_ID}" \
             -d "client_secret=${CLIENT_SECRET}" \
             -d "refresh_token=${REFRESH_TOKEN}" \
             -d "grant_type=refresh_token")
 
           ACCESS_TOKEN=$(echo "$RESPONSE" | jq -r '.access_token')
+          EXPIRES_IN=$(echo "$RESPONSE" | jq -r '.expires_in // 3500')
           if [ -z "$ACCESS_TOKEN" ] || [ "$ACCESS_TOKEN" = "null" ]; then
             echo "Failed to obtain Google Drive access token:"
             echo "$RESPONSE"
             exit 1
           fi
 
+          TTL=$(( EXPIRES_IN > 180 ? EXPIRES_IN - 120 : EXPIRES_IN ))
+          EXPIRY=$(date -u -d "+${TTL} seconds" +"%Y-%m-%dT%H:%M:%SZ")
+          echo "Minted Google Drive OAuth token (expires at ${EXPIRY})"
+
           TOKEN_JSON=$(jq -c -n \
             --arg at "$ACCESS_TOKEN" \
             --arg rt "$REFRESH_TOKEN" \
-            '{access_token: $at, token_type: "Bearer", refresh_token: $rt, expiry: "2030-01-01T00:00:00Z"}')
+            --arg exp "$EXPIRY" \
+            '{access_token: $at, token_type: "Bearer", refresh_token: $rt, expiry: $exp}')
 
           cat <<EOF > ~/.config/rclone/rclone.conf
           [gdrive]
@@ -91,6 +113,9 @@ jobs:
           token = ${TOKEN_JSON}
           root_folder_id = ${FOLDER_ID}
           EOF
+          HELPER
+          chmod +x /tmp/refresh_rclone_token.sh
+          /tmp/refresh_rclone_token.sh
 
       - name: Cache 3- and 4-piece Atomic DTW Tablebases (~961 MB)
         uses: actions/cache@v6
@@ -148,6 +173,7 @@ jobs:
           fi
 
       - name: Run Best-First Atomic Solver
+        id: solver
         run: |
           THREADS=$(nproc)
           echo "Running solve_best_first.py with ${THREADS} threads..."
@@ -166,15 +192,50 @@ jobs:
             --status-file "data/best_first_status.json"
 
       - name: Checkpoint WAL & Push Atomic Database to Google Drive
+        id: push-db
         if: always()
         env:
           DB_NAME: ${{ github.event.inputs.gdrive_db_name }}
+          CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: |
-          if [ -f data/Atomic.db ]; then
-            sqlite3 data/Atomic.db "PRAGMA wal_checkpoint(TRUNCATE);" || true
-            ls -lh data/Atomic.db
-            echo "Uploading data/Atomic.db to gdrive:${DB_NAME}..."
+          if [ ! -f data/Atomic.db ]; then
+            echo "data/Atomic.db not found; skipping upload."
+            exit 1
+          fi
+          sqlite3 data/Atomic.db "PRAGMA wal_checkpoint(TRUNCATE);" || true
+          ls -lh data/Atomic.db
+
+          # Refresh OAuth token right before upload; on failure, re-refresh and retry once
+          /tmp/refresh_rclone_token.sh
+          echo "Uploading data/Atomic.db to gdrive:${DB_NAME}..."
+          if ! rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --progress --stats 15s; then
+            echo "Upload failed; refreshing OAuth token and retrying once..."
+            /tmp/refresh_rclone_token.sh
             rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --progress --stats 15s
+          fi
+
+      - name: Write Solver Step Summary
+        if: always()
+        run: |
+          if [ -f data/best_first_status.json ]; then
+            {
+              echo "### Best-First Atomic Solver Checkpoint"
+              echo "- **Line:** \`${{ github.event.inputs.target_line }}\`"
+              echo "- **Elapsed:** $(jq -r '.elapsed_seconds' data/best_first_status.json)s"
+              echo "- **Nodes explored:** $(jq -r '.nodes_explored' data/best_first_status.json)"
+              echo "- **Engine evals:** $(jq -r '.engine_evals' data/best_first_status.json) (cache: $(jq -r '.cache_hits' data/best_first_status.json), DB reuse: $(jq -r '.db_reuse_hits' data/best_first_status.json))"
+              echo "- **Mates found:** $(jq -r '.mates_found' data/best_first_status.json)"
+              echo "- **TB hits:** $(jq -r '.tb_hits' data/best_first_status.json)"
+              echo "- **Cycles backtracked:** $(jq -r '.cycles_backtracked' data/best_first_status.json)"
+              echo "- **Interrupted (timeout):** $(jq -r '.interrupted' data/best_first_status.json)"
+              echo ""
+              echo '```json'
+              cat data/best_first_status.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload Solver Status Artifact
@@ -185,3 +246,38 @@ jobs:
           retention-days: 14
           path: |
             data/best_first_status.json
+
+      - name: Chain Next Solver Run
+        if: ${{ steps.push-db.outcome == 'success' && inputs.auto_chain }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REMAINING: ${{ github.event.inputs.remaining_chains }}
+        run: |
+          if [ ! -f data/best_first_status.json ]; then
+            echo "No status file found; not chaining."
+            exit 0
+          fi
+
+          INTERRUPTED=$(jq -r '.interrupted' data/best_first_status.json)
+          if [ "$INTERRUPTED" != "true" ]; then
+            echo "Solver finished naturally (interrupted=${INTERRUPTED}); not chaining."
+            exit 0
+          fi
+
+          if [ "${REMAINING:-0}" -le 0 ]; then
+            echo "remaining_chains=${REMAINING}; stopping chain."
+            exit 0
+          fi
+
+          NEXT_REMAINING=$((REMAINING - 1))
+          echo "Chaining next run (remaining_chains=${NEXT_REMAINING})..."
+          gh workflow run solve_atomic.yml \
+            --repo "${{ github.repository }}" \
+            --ref "${{ github.ref_name }}" \
+            -f target_line="${{ github.event.inputs.target_line }}" \
+            -f timeout_minutes="${{ github.event.inputs.timeout_minutes }}" \
+            -f engine_depth="${{ github.event.inputs.engine_depth }}" \
+            -f min_win_cp="${{ github.event.inputs.min_win_cp }}" \
+            -f gdrive_db_name="${{ github.event.inputs.gdrive_db_name }}" \
+            -f auto_chain="true" \
+            -f remaining_chains="${NEXT_REMAINING}"

@@ -580,13 +580,18 @@ class UnattendedBestFirstSolver:
         self.engine_evals_count += 1
         clean_board = chess.variant.AtomicBoard(bfen + " 0 1")
 
-        def _run_analyse(new_game: bool = False):
-            kwargs = {"multipv": self.multipv}
+        def _run_analyse(new_game: bool = False, depth_override: Optional[int] = None, multipv_override: Optional[int] = None, time_limit: Optional[float] = None):
+            kwargs = {"multipv": multipv_override if multipv_override is not None else self.multipv}
             if new_game:
                 kwargs["game"] = object()
+            limit = (
+                chess.engine.Limit(depth=depth_override or self.engine_depth, time=time_limit)
+                if time_limit is not None
+                else chess.engine.Limit(depth=depth_override or self.engine_depth)
+            )
             infos_raw = self.engine.analyse(
                 clean_board,
-                chess.engine.Limit(depth=self.engine_depth),
+                limit,
                 **kwargs,
             )
             if not isinstance(infos_raw, list):
@@ -625,6 +630,26 @@ class UnattendedBestFirstSolver:
                     )
                     self.engine_evals_count += 1
                     results = _run_analyse(new_game=True)
+                # Adaptive single-PV mate finder: in crushing low-piece endgames (>= +10.00,
+                # <= 14 pieces) where MultiPV=5 at depth 16 sees no forced mate yet, run a
+                # fast single-PV depth-22 (max 0.6s) pass to spot the mate immediately and
+                # terminate the subtree instead of shuffling.
+                elif (
+                    top_mate_w is None
+                    and top_cp_w is not None
+                    and abs(top_cp_w) >= 1000
+                    and count_pieces(bfen) <= 14
+                ):
+                    deep_res = _run_analyse(
+                        new_game=False,
+                        depth_override=max(self.engine_depth + 6, 22),
+                        multipv_override=1,
+                        time_limit=0.6,
+                    )
+                    if deep_res and deep_res[0][3] is not None:
+                        d_uci, d_san, d_cp_w, d_mate_w = deep_res[0]
+                        if (top_cp_w > 0 and d_mate_w > 0) or (top_cp_w < 0 and d_mate_w < 0):
+                            results = [deep_res[0]] + [r for r in results if r[0] != d_uci]
         except chess.engine.EngineTerminatedError:
             self.interrupted = True
             return []
@@ -1048,25 +1073,68 @@ class UnattendedBestFirstSolver:
                                 m_san = board.san(m)
                                 cand_map[m_uci] = (m_uci, m_san, c_ev.cp, None, db_att_cp, is_irrev)
 
-                # During active play (halfmove_clock < 10), follow FSF's highest-scoring move
-                # (breaking exact ties in favor of irreversible moves).
-                # Once shuffling begins (halfmove_clock >= 10, i.e., 5 full moves without a
-                # capture/explosion or pawn move), definitively prioritize winning captures
-                # and pawn moves (>= min_win_cp) ahead of quiet shuffles.
+                # Move ordering for Attacker (OR node):
+                # - Tier 3: DB proven win (shortest DTW first)
+                # - Tier 2: FSF forced mate (shortest mate first)
+                # - In crushing endgames (best non-mate >= +1000 cp), NNUE saturates around +30.00
+                #   and tends to shuffle queens. Rank all clearly winning candidates (>= +500 cp)
+                #   by an Atomic mop-up heuristic:
+                #     captures/explosions > checks > separating adjacent kings > pawn moves > FSF cp.
+                # - Otherwise: during active play (halfmove_clock < 10) follow FSF's best score;
+                #   once shuffling begins (halfmove_clock >= 10), prioritize winning irreversible moves.
+                best_non_mate_sk = max(
+                    (item[4] for item in cand_map.values() if item[4] < 50000),
+                    default=-99999,
+                )
+                is_crushing = best_non_mate_sk >= 1000 and count_pieces(bfen) <= 14
                 prioritize_irrev = board.halfmove_clock >= 10
 
+                att_k_sq = board.king(attacking_color)
+                def_k_sq = board.king(not attacking_color)
+                kings_adjacent_now = (
+                    att_k_sq is not None
+                    and def_k_sq is not None
+                    and chess.square_distance(att_k_sq, def_k_sq) == 1
+                )
+
+                mopup_cache: Dict[str, Tuple[int, int, int, int]] = {}
+                if is_crushing:
+                    for uci_k, item in cand_map.items():
+                        if 500 <= item[4] < 50000:
+                            mv = chess.Move.from_uci(uci_k)
+                            is_cap = 1 if board.is_capture(mv) else 0
+                            is_pawn = 1 if board.piece_type_at(mv.from_square) == chess.PAWN else 0
+                            board.push(mv)
+                            gives_chk = 1 if board.is_check() else 0
+                            new_att_k = board.king(attacking_color)
+                            new_def_k = board.king(not attacking_color)
+                            sep_kings = (
+                                1
+                                if (
+                                    kings_adjacent_now
+                                    and new_att_k is not None
+                                    and new_def_k is not None
+                                    and chess.square_distance(new_att_k, new_def_k) >= 2
+                                )
+                                else 0
+                            )
+                            board.pop()
+                            mopup_cache[uci_k] = (is_cap, gives_chk, sep_kings, is_pawn)
+
                 def _cand_sort_key(item):
+                    uci_k = item[0]
                     sk = item[4]
                     is_irrev = item[5]
                     if sk >= 150000:
-                        tier = 3
-                    elif sk >= 50000:
-                        tier = 2
-                    elif prioritize_irrev and is_irrev and sk >= self.min_win_cp:
-                        tier = 1
-                    else:
-                        tier = 0
-                    return (tier, sk, 1 if is_irrev else 0)
+                        return (3, sk, 0, 0, 0, 0, 0)
+                    if sk >= 50000:
+                        return (2, sk, 0, 0, 0, 0, 0)
+                    if is_crushing and uci_k in mopup_cache:
+                        is_cap, gives_chk, sep_kings, is_pawn = mopup_cache[uci_k]
+                        return (1, is_cap, gives_chk, sep_kings, is_pawn, sk, 1 if is_irrev else 0)
+                    if prioritize_irrev and is_irrev and sk >= self.min_win_cp:
+                        return (1, 0, 0, 0, 1, sk, 1)
+                    return (0, 0, 0, 0, 0, sk, 1 if is_irrev else 0)
 
                 sorted_cands = sorted(
                     cand_map.values(),

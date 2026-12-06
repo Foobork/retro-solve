@@ -630,15 +630,17 @@ class UnattendedBestFirstSolver:
                     )
                     self.engine_evals_count += 1
                     results = _run_analyse(new_game=True)
-                # Adaptive single-PV mate finder: in crushing low-piece endgames (>= +10.00,
-                # <= 14 pieces) where MultiPV=5 at depth 16 sees no forced mate yet, run a
-                # fast single-PV depth-22 (max 0.6s) pass to spot the mate immediately and
-                # terminate the subtree instead of shuffling.
+                # Adaptive single-PV mate finder: in crushing positions (native FSF >= +15.00,
+                # or >= +10.00 with <= 14 pieces) where MultiPV=5 at depth 16 sees no forced
+                # mate yet, run a fast single-PV depth-22 (max 0.6s) pass to spot the mate
+                # immediately and terminate the subtree instead of shuffling.
                 elif (
                     top_mate_w is None
                     and top_cp_w is not None
-                    and abs(top_cp_w) >= 1000
-                    and count_pieces(bfen) <= 14
+                    and (
+                        abs(top_cp_w) >= 1500
+                        or (abs(top_cp_w) >= 1000 and count_pieces(bfen) <= 14)
+                    )
                 ):
                     deep_res = _run_analyse(
                         new_game=False,
@@ -1082,11 +1084,18 @@ class UnattendedBestFirstSolver:
                 #     captures/explosions > checks > separating adjacent kings > pawn moves > FSF cp.
                 # - Otherwise: during active play (halfmove_clock < 10) follow FSF's best score;
                 #   once shuffling begins (halfmove_clock >= 10), prioritize winning irreversible moves.
-                best_non_mate_sk = max(
-                    (item[4] for item in cand_map.values() if item[4] < 50000),
-                    default=-99999,
+                # Use FSF's NATIVE eval (evals[0]) — not backpropagated DB scores — to decide
+                # whether the current board itself is in an overwhelming mop-up state.
+                native_top_cp_w = evals[0][2] if evals else None
+                native_att_cp = (
+                    (native_top_cp_w if attacking_color == chess.WHITE else -native_top_cp_w)
+                    if native_top_cp_w is not None
+                    else -99999
                 )
-                is_crushing = best_non_mate_sk >= 1000 and count_pieces(bfen) <= 14
+                is_crushing = (
+                    native_att_cp >= 1500
+                    or (native_att_cp >= 1000 and count_pieces(bfen) <= 14)
+                )
                 prioritize_irrev = board.halfmove_clock >= 10
 
                 att_k_sq = board.king(attacking_color)

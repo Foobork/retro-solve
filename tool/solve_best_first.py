@@ -1048,14 +1048,12 @@ class UnattendedBestFirstSolver:
                                 m_san = board.san(m)
                                 cand_map[m_uci] = (m_uci, m_san, c_ev.cp, None, db_att_cp, is_irrev)
 
-                # Prioritize captures & pawn moves (irreversible moves) below confirmed DB wins
-                # and FSF forced mates, ahead of quiet shuffles — when either already crushing
-                # (>= +500 cp) or within 150 cp of the top non-mate move (avoiding marginal
-                # +200 cp pawn pushes ahead of +700 cp opening/tactical piece moves).
-                best_non_mate_sk = max(
-                    (item[4] for item in cand_map.values() if item[4] < 50000),
-                    default=-99999,
-                )
+                # During active play (halfmove_clock < 10), follow FSF's highest-scoring move
+                # (breaking exact ties in favor of irreversible moves).
+                # Once shuffling begins (halfmove_clock >= 10, i.e., 5 full moves without a
+                # capture/explosion or pawn move), definitively prioritize winning captures
+                # and pawn moves (>= min_win_cp) ahead of quiet shuffles.
+                prioritize_irrev = board.halfmove_clock >= 10
 
                 def _cand_sort_key(item):
                     sk = item[4]
@@ -1064,7 +1062,7 @@ class UnattendedBestFirstSolver:
                         tier = 3
                     elif sk >= 50000:
                         tier = 2
-                    elif is_irrev and sk >= self.min_win_cp and (sk >= 500 or best_non_mate_sk - sk <= 150):
+                    elif prioritize_irrev and is_irrev and sk >= self.min_win_cp:
                         tier = 1
                     else:
                         tier = 0

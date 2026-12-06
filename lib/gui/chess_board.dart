@@ -201,6 +201,7 @@ class _ChessBoardState extends State<ChessBoard> {
                       PlayerColor moveColor = game.turn;
 
                       final isPawnPromotion = pieceMoveData.pieceType.toUpperCase() == "P" &&
+                          pieceMoveData.pieceColor == moveColor &&
                           !pieceMoveData.squareName.startsWith('@') &&
                           ((squareName[1] == "8" && pieceMoveData.pieceColor == white) ||
                               (squareName[1] == "1" && pieceMoveData.pieceColor == black));

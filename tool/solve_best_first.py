@@ -124,7 +124,7 @@ class UnattendedBestFirstSolver:
         engine_depth: int = 16,
         multipv: int = 5,
         min_win_cp: int = 200,
-        max_depth: int = 0,
+        max_depth: int = 200,
         backtrack_on_any_failure: bool = True,
         status_file: str = "data/best_first_status.json",
         backup_interval_sec: float = 600.0,
@@ -1048,10 +1048,24 @@ class UnattendedBestFirstSolver:
                                 m_san = board.san(m)
                                 cand_map[m_uci] = (m_uci, m_san, c_ev.cp, None, db_att_cp, is_irrev)
 
-                # Sort by score_key descending, breaking ties in favor of irreversible moves
+                # Definitively prioritize captures & pawn moves (irreversible moves >= min_win_cp)
+                # below confirmed DB wins and FSF forced mates, ahead of quiet shuffles.
+                def _cand_sort_key(item):
+                    sk = item[4]
+                    is_irrev = item[5]
+                    if sk >= 150000:
+                        tier = 3
+                    elif sk >= 50000:
+                        tier = 2
+                    elif is_irrev and sk >= self.min_win_cp:
+                        tier = 1
+                    else:
+                        tier = 0
+                    return (tier, sk, 1 if is_irrev else 0)
+
                 sorted_cands = sorted(
                     cand_map.values(),
-                    key=lambda x: (x[4], 1 if x[5] else 0),
+                    key=_cand_sort_key,
                     reverse=True,
                 )
                 candidates: List[Tuple[str, str, Optional[int], Optional[int], int, bool]] = []
@@ -1299,8 +1313,8 @@ def main():
     parser.add_argument(
         "--max-depth",
         type=int,
-        default=0,
-        help="Maximum safety ply depth (default 0 = no depth limit)",
+        default=200,
+        help="Maximum safety ply depth (default 200; 0 = unlimited)",
     )
     parser.add_argument(
         "--backtrack-any",

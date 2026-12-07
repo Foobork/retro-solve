@@ -198,6 +198,7 @@ class UnattendedBestFirstSolver:
         self.mates_found = 0
         self.start_time = time.time()
         self.last_heartbeat = self.start_time
+        self.last_full_line_log = 0.0
         self.last_commit = self.start_time
         self.last_backup = self.start_time
         self._backup_proc = None
@@ -844,6 +845,19 @@ class UnattendedBestFirstSolver:
                 len(self.current_line_san),
                 line_preview,
             )
+            if force or (now - self.last_full_line_log >= 120.0):
+                self.last_full_line_log = now
+                pgn_parts: List[str] = []
+                for i, san in enumerate(self.current_line_san):
+                    if i % 2 == 0:
+                        pgn_parts.append(f"{i // 2 + 1}. {san}")
+                    else:
+                        pgn_parts[-1] += f" {san}"
+                logger.info(
+                    "[full-line] (%d plies): %s",
+                    len(self.current_line_san),
+                    " ".join(pgn_parts),
+                )
             self.write_status_file()
 
         if self.backup_db_path and (

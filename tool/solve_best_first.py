@@ -992,7 +992,7 @@ class UnattendedBestFirstSolver:
         else:
             near_cutoff = (
                 (self.max_depth > 0 and ply >= self.max_depth - 4)
-                or board.halfmove_clock >= 44
+                or board.halfmove_clock >= 26
             )
             is_defender_high_branch = (not is_attacker_turn) and len(legal_moves) >= 8
             evals = self.evaluate_with_engine(
@@ -1044,7 +1044,7 @@ class UnattendedBestFirstSolver:
             logger.info("[cutoff] Max safety depth (%d) reached at %s", self.max_depth, bfen)
             return False, "max_depth"
 
-        if board.halfmove_clock >= 50:
+        if board.halfmove_clock >= 30:
             logger.info(
                 "[cutoff] Shuffle limit (halfmove_clock=%d) reached at ply %d (%s)",
                 board.halfmove_clock,
@@ -1269,19 +1269,17 @@ class UnattendedBestFirstSolver:
                     if reason == "cycle":
                         saw_cycle = True
 
-                    # Prevent exponential horizon thrashing near max_depth or shuffle_cutoff:
-                    # skip brute-force extra move expansion and cap retries to top 3 candidates
-                    # so search unwinds cleanly back to a shallower branch instead of hovering at ply 199.
-                    at_horizon = (reason in ("max_depth", "shuffle_cutoff")) and (
-                        (self.max_depth > 0 and ply >= self.max_depth - 6)
-                        or board.halfmove_clock >= 42
+                    # Inside a shuffle/fortress or near max_depth, never retry reversible piece shuffles:
+                    # only try remaining winning irreversible moves (captures/pawn pushes), otherwise
+                    # unwind immediately back to before the fortress was entered.
+                    in_fortress_unwind = (reason in ("max_depth", "shuffle_cutoff")) and (
+                        (self.max_depth > 0 and ply >= self.max_depth - 20)
+                        or board.halfmove_clock >= 10
                     )
-                    if at_horizon and idx + 1 >= 3:
-                        break
 
                     # Backtrack on cycles or refutations:
                     # 1) Ensure winning irreversible moves are injected if not already checked
-                    if not expanded_irrev and not at_horizon:
+                    if not expanded_irrev:
                         expanded_irrev = True
                         rem_irrev_count = sum(1 for item in candidates[idx + 1 :] if item[5])
                         if rem_irrev_count == 0:
@@ -1294,8 +1292,12 @@ class UnattendedBestFirstSolver:
                                     candidates.append(item)
                                     existing_ucis.add(item[0])
 
-                    # 2) If a cycle or shuffle cutoff occurred, prioritize irreversible moves among remaining candidates
-                    if reason in ("cycle", "shuffle_cutoff") and idx + 1 < len(candidates):
+                    # 2) In fortress unwind, drop all remaining reversible shuffles; on cycles, prioritize irreversible moves
+                    if in_fortress_unwind and idx + 1 < len(candidates):
+                        remaining = [item for item in candidates[idx + 1 :] if item[5]]
+                        remaining.sort(key=lambda x: x[4], reverse=True)
+                        candidates[idx + 1 :] = remaining
+                    elif reason in ("cycle", "shuffle_cutoff") and idx + 1 < len(candidates):
                         remaining = candidates[idx + 1 :]
                         remaining.sort(
                             key=lambda x: (1 if x[5] else 0, x[4]),
@@ -1304,7 +1306,7 @@ class UnattendedBestFirstSolver:
                         candidates[idx + 1 :] = remaining
 
                     # 3) If we exhausted current candidates, check any remaining untried legal moves
-                    if idx + 1 >= len(candidates) and not expanded_all and not at_horizon:
+                    if idx + 1 >= len(candidates) and not expanded_all and not in_fortress_unwind:
                         expanded_all = True
                         existing_ucis = {item[0] for item in candidates} | tried_ucis
                         if len(existing_ucis) < len(legal_moves):
@@ -1349,6 +1351,8 @@ class UnattendedBestFirstSolver:
                     "defender_mate",
                     "transposition_non_win",
                     "terminal_non_win",
+                    "shuffle_cutoff",
+                    "max_depth",
                 ):
                     self.failed_bfens[bfen] = final_reason
                 return False, final_reason
@@ -1416,6 +1420,8 @@ class UnattendedBestFirstSolver:
                             "defender_mate",
                             "transposition_non_win",
                             "terminal_non_win",
+                            "shuffle_cutoff",
+                            "max_depth",
                         ):
                             self.failed_bfens[bfen] = reason
                         return False, reason

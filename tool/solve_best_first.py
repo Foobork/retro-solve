@@ -557,6 +557,7 @@ class UnattendedBestFirstSolver:
         board: chess.variant.AtomicBoard,
         bfen: str,
         near_cutoff: bool = False,
+        is_defender_high_branch: bool = False,
     ) -> List[Tuple[str, str, Optional[int], Optional[int]]]:
         """
         Returns list of (uci, san, cp_white, mate_white) sorted best-first for side to move.
@@ -653,25 +654,33 @@ class UnattendedBestFirstSolver:
                     self.engine_evals_count += 1
                     results = _run_analyse(new_game=True)
                 # Adaptive single-PV mate finder: in crushing positions (native FSF >= +15.00,
-                # or >= +10.00 with <= 14 pieces, or near max_depth) where MultiPV=5 at depth 16
-                # sees no forced mate yet, run a fast single-PV deep pass to spot the mate
-                # immediately and terminate the subtree instead of shuffling.
+                # or >= +10.00 with <= 14 pieces, near cutoff, or high-branching Defender node)
+                # where MultiPV=5 at depth 16 sees no forced mate yet, run a fast single-PV deep
+                # pass to spot the mate immediately and terminate the subtree instead of expanding.
                 elif (
                     top_mate_w is None
                     and top_cp_w is not None
                     and (
                         abs(top_cp_w) >= 1500
-                        or (abs(top_cp_w) >= 1000 and (count_pieces(bfen) <= 14 or near_cutoff))
+                        or (
+                            abs(top_cp_w) >= 1000
+                            and (count_pieces(bfen) <= 14 or near_cutoff or is_defender_high_branch)
+                        )
                     )
                 ):
-                    use_boosted = near_cutoff or (count_pieces(bfen) <= 12 and abs(top_cp_w) >= 1200)
+                    use_boosted = (
+                        near_cutoff
+                        or is_defender_high_branch
+                        or (count_pieces(bfen) <= 12 and abs(top_cp_w) >= 1200)
+                    )
                     if use_boosted:
                         self.deep_mate_checked.add(bfen)
+                    mate_time = 2.0 if is_defender_high_branch else (1.5 if use_boosted else 0.8)
                     deep_res = _run_analyse(
                         new_game=False,
                         depth_override=max(self.engine_depth + 10, 26) if use_boosted else max(self.engine_depth + 6, 22),
                         multipv_override=1,
-                        time_limit=1.5 if use_boosted else 0.8,
+                        time_limit=mate_time,
                     )
                     if deep_res and deep_res[0][3] is not None:
                         d_uci, d_san, d_cp_w, d_mate_w = deep_res[0]
@@ -981,8 +990,17 @@ class UnattendedBestFirstSolver:
             best_cp_w = existing_eval.cp
             best_mate_w = None
         else:
-            near_cutoff = self.max_depth > 0 and ply >= self.max_depth - 4
-            evals = self.evaluate_with_engine(board, bfen, near_cutoff=near_cutoff)
+            near_cutoff = (
+                (self.max_depth > 0 and ply >= self.max_depth - 4)
+                or board.halfmove_clock >= 44
+            )
+            is_defender_high_branch = (not is_attacker_turn) and len(legal_moves) >= 8
+            evals = self.evaluate_with_engine(
+                board,
+                bfen,
+                near_cutoff=near_cutoff,
+                is_defender_high_branch=is_defender_high_branch,
+            )
             if not evals:
                 return False, "no_evals"
 
@@ -1021,10 +1039,19 @@ class UnattendedBestFirstSolver:
                     self.failed_bfens[bfen] = "defender_mate"
                     return False, "defender_mate"
 
-        # 6. Optional depth cap (disabled by default when max_depth <= 0) & winning score threshold check:
+        # 6. Optional depth cap, anti-shuffle cutoff, & winning score threshold check:
         if self.max_depth > 0 and ply >= self.max_depth:
             logger.info("[cutoff] Max safety depth (%d) reached at %s", self.max_depth, bfen)
             return False, "max_depth"
+
+        if board.halfmove_clock >= 50:
+            logger.info(
+                "[cutoff] Shuffle limit (halfmove_clock=%d) reached at ply %d (%s)",
+                board.halfmove_clock,
+                ply,
+                bfen,
+            )
+            return False, "shuffle_cutoff"
 
         attacker_cp = (
             best_cp_w
@@ -1132,7 +1159,7 @@ class UnattendedBestFirstSolver:
                     and chess.square_distance(att_k_sq, def_k_sq) == 1
                 )
 
-                mopup_cache: Dict[str, Tuple[int, int, int, int, int]] = {}
+                mopup_cache: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
                 if is_crushing:
                     for uci_k, item in cand_map.items():
                         if 500 <= item[4] < 50000:
@@ -1147,6 +1174,9 @@ class UnattendedBestFirstSolver:
                                 if new_d < old_d:
                                     heavy_approach = 10 - new_d
                             board.push(mv)
+                            def_replies = board.legal_moves.count()
+                            # Prefer forcing non-king moves that severely restrict defender replies (<= 5)
+                            forcing_low_branch = 1 if (moved_piece != chess.KING and def_replies <= 5) else 0
                             # Exclude reversible king-move discovered checks (Kg1+/Kh2+) which cause check-cycles
                             non_king_chk = 1 if (board.is_check() and moved_piece != chess.KING) else 0
                             new_att_k = board.king(attacking_color)
@@ -1162,22 +1192,30 @@ class UnattendedBestFirstSolver:
                                 else 0
                             )
                             board.pop()
-                            mopup_cache[uci_k] = (is_cap, is_pawn, non_king_chk, heavy_approach, sep_kings)
+                            mopup_cache[uci_k] = (
+                                is_cap,
+                                forcing_low_branch,
+                                is_pawn,
+                                non_king_chk,
+                                heavy_approach,
+                                sep_kings,
+                                -def_replies,
+                            )
 
                 def _cand_sort_key(item):
                     uci_k = item[0]
                     sk = item[4]
                     is_irrev = item[5]
                     if sk >= 150000:
-                        return (3, sk, 0, 0, 0, 0, 0, 0)
+                        return (3, sk, 0, 0, 0, 0, 0, 0, 0, 0)
                     if sk >= 50000:
-                        return (2, sk, 0, 0, 0, 0, 0, 0)
+                        return (2, sk, 0, 0, 0, 0, 0, 0, 0, 0)
                     if is_crushing and uci_k in mopup_cache:
-                        is_cap, is_pawn, non_king_chk, heavy_approach, sep_kings = mopup_cache[uci_k]
-                        return (1, is_cap, is_pawn, non_king_chk, heavy_approach, sep_kings, sk, 1 if is_irrev else 0)
+                        is_cap, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, sep_kings, neg_replies = mopup_cache[uci_k]
+                        return (1, is_cap, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, sep_kings, neg_replies, sk, 1 if is_irrev else 0)
                     if prioritize_irrev and is_irrev and sk >= self.min_win_cp:
-                        return (1, 0, 1, 0, 0, 0, sk, 1)
-                    return (0, 0, 0, 0, 0, 0, sk, 1 if is_irrev else 0)
+                        return (1, 0, 0, 1, 0, 0, 0, 0, sk, 1)
+                    return (0, 0, 0, 0, 0, 0, 0, 0, sk, 1 if is_irrev else 0)
 
                 sorted_cands = sorted(
                     cand_map.values(),
@@ -1231,9 +1269,19 @@ class UnattendedBestFirstSolver:
                     if reason == "cycle":
                         saw_cycle = True
 
+                    # Prevent exponential horizon thrashing near max_depth or shuffle_cutoff:
+                    # skip brute-force extra move expansion and cap retries to top 3 candidates
+                    # so search unwinds cleanly back to a shallower branch instead of hovering at ply 199.
+                    at_horizon = (reason in ("max_depth", "shuffle_cutoff")) and (
+                        (self.max_depth > 0 and ply >= self.max_depth - 6)
+                        or board.halfmove_clock >= 42
+                    )
+                    if at_horizon and idx + 1 >= 3:
+                        break
+
                     # Backtrack on cycles or refutations:
                     # 1) Ensure winning irreversible moves are injected if not already checked
-                    if not expanded_irrev:
+                    if not expanded_irrev and not at_horizon:
                         expanded_irrev = True
                         rem_irrev_count = sum(1 for item in candidates[idx + 1 :] if item[5])
                         if rem_irrev_count == 0:
@@ -1246,8 +1294,8 @@ class UnattendedBestFirstSolver:
                                     candidates.append(item)
                                     existing_ucis.add(item[0])
 
-                    # 2) If a cycle occurred, prioritize irreversible moves among remaining candidates
-                    if reason == "cycle" and idx + 1 < len(candidates):
+                    # 2) If a cycle or shuffle cutoff occurred, prioritize irreversible moves among remaining candidates
+                    if reason in ("cycle", "shuffle_cutoff") and idx + 1 < len(candidates):
                         remaining = candidates[idx + 1 :]
                         remaining.sort(
                             key=lambda x: (1 if x[5] else 0, x[4]),
@@ -1256,7 +1304,7 @@ class UnattendedBestFirstSolver:
                         candidates[idx + 1 :] = remaining
 
                     # 3) If we exhausted current candidates, check any remaining untried legal moves
-                    if idx + 1 >= len(candidates) and not expanded_all:
+                    if idx + 1 >= len(candidates) and not expanded_all and not at_horizon:
                         expanded_all = True
                         existing_ucis = {item[0] for item in candidates} | tried_ucis
                         if len(existing_ucis) < len(legal_moves):

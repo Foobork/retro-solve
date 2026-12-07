@@ -1145,9 +1145,12 @@ class UnattendedBestFirstSolver:
                     if native_top_cp_w is not None
                     else -99999
                 )
+                # Only override FSF's move ordering with the Atomic mop-up heuristic in actual
+                # late endgames (<= 10 pieces) or active shuffling (halfmove_clock >= 12) where
+                # NNUE saturates; in active middlegames, trust FSF's top tactical move.
                 is_crushing = (
                     native_att_cp >= 1500
-                    or (native_att_cp >= 1000 and count_pieces(bfen) <= 14)
+                    and (count_pieces(bfen) <= 10 or board.halfmove_clock >= 12)
                 )
                 prioritize_irrev = board.halfmove_clock >= 10
 
@@ -1159,10 +1162,11 @@ class UnattendedBestFirstSolver:
                     and chess.square_distance(att_k_sq, def_k_sq) == 1
                 )
 
+                mopup_min_cp = min(2000, max(500, native_att_cp - 300))
                 mopup_cache: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
                 if is_crushing:
                     for uci_k, item in cand_map.items():
-                        if 500 <= item[4] < 50000:
+                        if mopup_min_cp <= item[4] < 50000:
                             mv = chess.Move.from_uci(uci_k)
                             moved_piece = board.piece_type_at(mv.from_square)
                             is_cap = 1 if board.is_capture(mv) else 0

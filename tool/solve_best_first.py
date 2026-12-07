@@ -212,6 +212,9 @@ class UnattendedBestFirstSolver:
         # Session-level memoization of path-independent failed positions: bfen -> failure_reason
         self.failed_bfens: Dict[str, str] = {}
 
+        # Session-level set of positions already checked by the boosted near-cutoff mate finder
+        self.deep_mate_checked: Set[str] = set()
+
         signal.signal(signal.SIGINT, self._handle_signal)
         signal.signal(signal.SIGTERM, self._handle_signal)
 
@@ -550,32 +553,48 @@ class UnattendedBestFirstSolver:
         return None
 
     def evaluate_with_engine(
-        self, board: chess.variant.AtomicBoard, bfen: str
+        self,
+        board: chess.variant.AtomicBoard,
+        bfen: str,
+        near_cutoff: bool = False,
     ) -> List[Tuple[str, str, Optional[int], Optional[int]]]:
         """
         Returns list of (uci, san, cp_white, mate_white) sorted best-first for side to move.
         Checks in-memory cache first, then SQLite `engine_cache`, and finally runs Fairy-Stockfish.
         """
+        cached_res: Optional[List[Tuple[str, str, Optional[int], Optional[int]]]] = None
         if bfen in self.eval_cache:
-            self.cache_hits += 1
-            return self.eval_cache[bfen]
+            cached_res = self.eval_cache[bfen]
+        else:
+            cur = self.conn.cursor()
+            cur.execute(
+                "SELECT depth, multipv_json FROM engine_cache WHERE bfen = ?",
+                (bfen,),
+            )
+            row = cur.fetchone()
+            if row and row[0] >= self.engine_depth:
+                try:
+                    raw_list = json.loads(row[1])
+                    parsed_cache = [(x[0], x[1], x[2], x[3]) for x in raw_list]
+                    if parsed_cache:
+                        cached_res = parsed_cache
+                        self.eval_cache[bfen] = cached_res
+                except Exception:
+                    pass
 
-        cur = self.conn.cursor()
-        cur.execute(
-            "SELECT depth, multipv_json FROM engine_cache WHERE bfen = ?",
-            (bfen,),
-        )
-        row = cur.fetchone()
-        if row and row[0] >= self.engine_depth:
-            try:
-                raw_list = json.loads(row[1])
-                cached_res = [(x[0], x[1], x[2], x[3]) for x in raw_list]
-                if cached_res:
-                    self.cache_hits += 1
-                    self.eval_cache[bfen] = cached_res
-                    return cached_res
-            except Exception:
-                pass
+        if cached_res is not None:
+            # If we are near max_depth on a crushing cached node that has no mate yet,
+            # allow a one-off single-PV mate finder pass instead of immediately hitting max_depth.
+            _, _, c_cp_w, c_mate_w = cached_res[0]
+            if not (
+                near_cutoff
+                and bfen not in self.deep_mate_checked
+                and c_mate_w is None
+                and c_cp_w is not None
+                and abs(c_cp_w) >= 1000
+            ):
+                self.cache_hits += 1
+                return cached_res
 
         self.engine_evals_count += 1
         clean_board = chess.variant.AtomicBoard(bfen + " 0 1")
@@ -616,13 +635,16 @@ class UnattendedBestFirstSolver:
             return parsed
 
         try:
-            results = _run_analyse(new_game=False)
+            if cached_res is not None:
+                results = list(cached_res)
+            else:
+                results = _run_analyse(new_game=False)
             # If the top evaluation unexpectedly drops below min_win_cp (e.g. 0 cp from
             # a stale repetition/draw entry in FSF's transposition table), re-verify
             # once with a clean TT (ucinewgame) before caching or triggering score_drop.
             if results:
                 _, _, top_cp_w, top_mate_w = results[0]
-                if top_mate_w is None and top_cp_w is not None and abs(top_cp_w) < self.min_win_cp:
+                if cached_res is None and top_mate_w is None and top_cp_w is not None and abs(top_cp_w) < self.min_win_cp:
                     logger.info(
                         "[tt-verify] Re-evaluating %s with clean TT (ucinewgame) after low score (%+d cp)",
                         bfen,
@@ -631,22 +653,25 @@ class UnattendedBestFirstSolver:
                     self.engine_evals_count += 1
                     results = _run_analyse(new_game=True)
                 # Adaptive single-PV mate finder: in crushing positions (native FSF >= +15.00,
-                # or >= +10.00 with <= 14 pieces) where MultiPV=5 at depth 16 sees no forced
-                # mate yet, run a fast single-PV depth-22 (max 0.6s) pass to spot the mate
+                # or >= +10.00 with <= 14 pieces, or near max_depth) where MultiPV=5 at depth 16
+                # sees no forced mate yet, run a fast single-PV deep pass to spot the mate
                 # immediately and terminate the subtree instead of shuffling.
                 elif (
                     top_mate_w is None
                     and top_cp_w is not None
                     and (
                         abs(top_cp_w) >= 1500
-                        or (abs(top_cp_w) >= 1000 and count_pieces(bfen) <= 14)
+                        or (abs(top_cp_w) >= 1000 and (count_pieces(bfen) <= 14 or near_cutoff))
                     )
                 ):
+                    use_boosted = near_cutoff or (count_pieces(bfen) <= 12 and abs(top_cp_w) >= 1200)
+                    if use_boosted:
+                        self.deep_mate_checked.add(bfen)
                     deep_res = _run_analyse(
                         new_game=False,
-                        depth_override=max(self.engine_depth + 6, 22),
+                        depth_override=max(self.engine_depth + 10, 26) if use_boosted else max(self.engine_depth + 6, 22),
                         multipv_override=1,
-                        time_limit=0.6,
+                        time_limit=1.5 if use_boosted else 0.8,
                     )
                     if deep_res and deep_res[0][3] is not None:
                         d_uci, d_san, d_cp_w, d_mate_w = deep_res[0]
@@ -956,7 +981,8 @@ class UnattendedBestFirstSolver:
             best_cp_w = existing_eval.cp
             best_mate_w = None
         else:
-            evals = self.evaluate_with_engine(board, bfen)
+            near_cutoff = self.max_depth > 0 and ply >= self.max_depth - 4
+            evals = self.evaluate_with_engine(board, bfen, near_cutoff=near_cutoff)
             if not evals:
                 return False, "no_evals"
 
@@ -1106,15 +1132,23 @@ class UnattendedBestFirstSolver:
                     and chess.square_distance(att_k_sq, def_k_sq) == 1
                 )
 
-                mopup_cache: Dict[str, Tuple[int, int, int, int]] = {}
+                mopup_cache: Dict[str, Tuple[int, int, int, int, int]] = {}
                 if is_crushing:
                     for uci_k, item in cand_map.items():
                         if 500 <= item[4] < 50000:
                             mv = chess.Move.from_uci(uci_k)
+                            moved_piece = board.piece_type_at(mv.from_square)
                             is_cap = 1 if board.is_capture(mv) else 0
-                            is_pawn = 1 if board.piece_type_at(mv.from_square) == chess.PAWN else 0
+                            is_pawn = 1 if moved_piece == chess.PAWN else 0
+                            heavy_approach = 0
+                            if moved_piece in (chess.QUEEN, chess.ROOK) and def_k_sq is not None:
+                                old_d = chess.square_distance(mv.from_square, def_k_sq)
+                                new_d = chess.square_distance(mv.to_square, def_k_sq)
+                                if new_d < old_d:
+                                    heavy_approach = 10 - new_d
                             board.push(mv)
-                            gives_chk = 1 if board.is_check() else 0
+                            # Exclude reversible king-move discovered checks (Kg1+/Kh2+) which cause check-cycles
+                            non_king_chk = 1 if (board.is_check() and moved_piece != chess.KING) else 0
                             new_att_k = board.king(attacking_color)
                             new_def_k = board.king(not attacking_color)
                             sep_kings = (
@@ -1128,22 +1162,22 @@ class UnattendedBestFirstSolver:
                                 else 0
                             )
                             board.pop()
-                            mopup_cache[uci_k] = (is_cap, gives_chk, sep_kings, is_pawn)
+                            mopup_cache[uci_k] = (is_cap, is_pawn, non_king_chk, heavy_approach, sep_kings)
 
                 def _cand_sort_key(item):
                     uci_k = item[0]
                     sk = item[4]
                     is_irrev = item[5]
                     if sk >= 150000:
-                        return (3, sk, 0, 0, 0, 0, 0)
+                        return (3, sk, 0, 0, 0, 0, 0, 0)
                     if sk >= 50000:
-                        return (2, sk, 0, 0, 0, 0, 0)
+                        return (2, sk, 0, 0, 0, 0, 0, 0)
                     if is_crushing and uci_k in mopup_cache:
-                        is_cap, gives_chk, sep_kings, is_pawn = mopup_cache[uci_k]
-                        return (1, is_cap, gives_chk, sep_kings, is_pawn, sk, 1 if is_irrev else 0)
+                        is_cap, is_pawn, non_king_chk, heavy_approach, sep_kings = mopup_cache[uci_k]
+                        return (1, is_cap, is_pawn, non_king_chk, heavy_approach, sep_kings, sk, 1 if is_irrev else 0)
                     if prioritize_irrev and is_irrev and sk >= self.min_win_cp:
-                        return (1, 0, 0, 0, 1, sk, 1)
-                    return (0, 0, 0, 0, 0, sk, 1 if is_irrev else 0)
+                        return (1, 0, 1, 0, 0, 0, sk, 1)
+                    return (0, 0, 0, 0, 0, 0, sk, 1 if is_irrev else 0)
 
                 sorted_cands = sorted(
                     cand_map.values(),

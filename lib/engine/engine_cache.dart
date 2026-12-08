@@ -61,11 +61,13 @@ class EngineCache {
       boardPart = boardPart.substring(0, bracketIdx);
     }
     final ranks = boardPart.split('/');
-    if (ranks.length != 8) return true;
+    final numRanks = ranks.length;
+    if (numRanks != 8 && numRanks != 6) return true;
+    final maxFile = numRanks == 6 ? 5 : 7;
 
     String? getPieceAt(int file, int rank) {
-      if (file < 0 || file > 7 || rank < 1 || rank > 8) return null;
-      final fenRankIndex = 8 - rank; // 0 for rank 8, 7 for rank 1
+      if (file < 0 || file > maxFile || rank < 1 || rank > numRanks) return null;
+      final fenRankIndex = numRanks - rank; // 0 for top rank, numRanks-1 for rank 1
       final rankStr = ranks[fenRankIndex].replaceAll('~', '');
       int col = 0;
       for (int i = 0; i < rankStr.length; i++) {
@@ -91,12 +93,12 @@ class EngineCache {
 
       final targetFile = rawTrim.codeUnitAt(2) - 'a'.codeUnitAt(0);
       final targetRank = int.tryParse(rawTrim[3]);
-      if (targetRank == null || targetFile < 0 || targetFile > 7 || targetRank < 1 || targetRank > 8) {
+      if (targetRank == null || targetFile < 0 || targetFile > maxFile || targetRank < 1 || targetRank > numRanks) {
         return false;
       }
 
-      // Pawns cannot be dropped on the 1st or 8th rank
-      if (dropPieceChar == 'p' && (targetRank == 1 || targetRank == 8)) {
+      // Pawns cannot be dropped on the 1st or top rank
+      if (dropPieceChar == 'p' && (targetRank == 1 || targetRank == numRanks)) {
         return false;
       }
 
@@ -123,9 +125,9 @@ class EngineCache {
     // Standard move: fromSquare is first 2 chars, e.g. 'e2'
     final fileChar = clean[0];
     final rankChar = clean[1];
-    final file = fileChar.codeUnitAt(0) - 'a'.codeUnitAt(0); // 0..7
-    final rank = int.tryParse(rankChar); // 1..8
-    if (file < 0 || file > 7 || rank == null || rank < 1 || rank > 8) {
+    final file = fileChar.codeUnitAt(0) - 'a'.codeUnitAt(0); // 0..maxFile
+    final rank = int.tryParse(rankChar); // 1..numRanks
+    if (file < 0 || file > maxFile || rank == null || rank < 1 || rank > numRanks) {
       return true;
     }
 

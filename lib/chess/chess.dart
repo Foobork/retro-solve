@@ -9,6 +9,7 @@ part 'antichess_chess.dart';
 part 'atomic_chess.dart';
 part 'horde_chess.dart';
 part 'racing_kings_chess.dart';
+part 'minihouse_chess.dart';
 
 /*  Copyright (c) 2014, David Kopec (my first name at oaksnow dot com)
  *  Released under the MIT license
@@ -185,6 +186,21 @@ class Chess {
   bool get isHorde => false;
   bool get isRacingKings => false;
   bool get isKoth => false;
+  bool get isMinihouse => false;
+  int get boardFiles => 8;
+  int get boardRanks => 8;
+  int get topRank => 8 - boardRanks;
+  bool get allowDoubleStep => true;
+  List<PieceType> get promotionPieces => isAntichess
+      ? const [queen, rook, bishop, knight, king]
+      : const [queen, rook, bishop, knight];
+
+  bool isOnBoard(int sq) {
+    if ((sq & 0x88) != 0) return false;
+    if (boardFiles == 8 && boardRanks == 8) return true;
+    return rank(sq) >= topRank && file(sq) < boardFiles;
+  }
+
   ColorMap<int> checksCount = ColorMap(3);
 
   bool hasNoPieces(PlayerColor color) {
@@ -269,9 +285,9 @@ class Chess {
     fen = normalizeFen(fen);
     List tokens = fen.split(RegExp(r'\s+'));
     String position = tokens[0];
-    var square = 0;
+    var square = topRank << 4;
 
-    final validMap = validateFen(fen);
+    final validMap = validateFen(fen, files: boardFiles, ranks: boardRanks);
     if (!validMap['valid']) {
       print(validMap['error']);
       return false;
@@ -287,7 +303,7 @@ class Chess {
       final piece = position[i];
 
       if (piece == '/') {
-        square += 8;
+        square += 16 - boardFiles;
       } else if (isDigit(piece)) {
         square += int.parse(piece);
       } else {
@@ -329,7 +345,7 @@ class Chess {
 
   /// Check the formatting of a FEN String is correct
   /// Returns a Map with keys valid, error_number, and error
-  static Map validateFen(fen) {
+  static Map validateFen(fen, {int files = 8, int ranks = 8}) {
     const errors = {
       0: 'No errors.',
       1: 'FEN string must contain six space-delimited fields.',
@@ -400,9 +416,9 @@ class Chess {
       return {'valid': false, 'error_number': 6, 'error': errors[6]};
     }
 
-    /* 7th criterion: 1st field contains 8 rows? */
+    /* 7th criterion: 1st field contains `ranks` rows? */
     List rows = tokens[0].split('/');
-    if (rows.length != 8) {
+    if (rows.length != ranks) {
       return {'valid': false, 'error_number': 7, 'error': errors[7]};
     }
 
@@ -430,15 +446,15 @@ class Chess {
         }
       }
 
-      if (sumFields != 8) {
+      if (sumFields != files) {
         return {'valid': false, 'error_number': 10, 'error': errors[10]};
       }
     }
 
-    /* 9th criterion: no pawns on the 1st or 8th rank? */
-    // Note: In Horde chess, White pawns start on the 1st rank (row index 7).
-    // Pawns on the 8th rank (row 0) or Black pawns on the 1st rank (row 7) are invalid.
-    if (rows[0].contains('p') || rows[0].contains('P') || rows[7].contains('p')) {
+    /* 9th criterion: no pawns on the 1st or top rank? */
+    // Note: In Horde chess, White pawns start on the 1st rank (row index ranks - 1).
+    // Pawns on the top rank (row 0) or Black pawns on the 1st rank (row ranks - 1) are invalid.
+    if (rows[0].contains('p') || rows[0].contains('P') || rows[ranks - 1].contains('p')) {
       return {'valid': false, 'error_number': 11, 'error': 'Pawns cannot be on the first or eighth rank.'};
     }
 
@@ -451,32 +467,32 @@ class Chess {
     var empty = 0;
     var fen = '';
 
-    for (var i = squaresA8; i <= squaresH1; i++) {
-      if (board[i] == null) {
-        empty++;
-      } else {
-        if (empty > 0) {
-          fen += empty.toString();
-          empty = 0;
-        }
-        var color = board[i]!.color;
-        PieceType? type = board[i]!.type;
+    for (var r = topRank; r <= rank1; r++) {
+      for (var f = 0; f < boardFiles; f++) {
+        final i = (r << 4) | f;
+        if (board[i] == null) {
+          empty++;
+        } else {
+          if (empty > 0) {
+            fen += empty.toString();
+            empty = 0;
+          }
+          var color = board[i]!.color;
+          PieceType? type = board[i]!.type;
 
-        fen += (color == white) ? type.toUpperCase() : type.toLowerCase();
+          fen += (color == white) ? type.toUpperCase() : type.toLowerCase();
+        }
       }
 
-      if (((i + 1) & 0x88) != 0) {
-        if (empty > 0) {
-          fen += empty.toString();
-        }
-
-        if (i != squaresH1) {
-          fen += '/';
-        }
-
-        empty = 0;
-        i += 8;
+      if (empty > 0) {
+        fen += empty.toString();
       }
+
+      if (r != rank1) {
+        fen += '/';
+      }
+
+      empty = 0;
     }
 
     var cflags = '';
@@ -597,10 +613,8 @@ class Chess {
 
     void addMove(List<Piece?> board, List<Move> moves, from, to, flags) {
       /* if pawn promotion */
-      if (board[from]!.type == pawn && (rank(to) == rank8 || rank(to) == rank1)) {
-        final pieces = isAntichess
-            ? const [queen, rook, bishop, knight, king]
-            : const [queen, rook, bishop, knight];
+      if (board[from]!.type == pawn && (rank(to) == topRank || rank(to) == rank1)) {
+        final pieces = promotionPieces;
         for (var i = 0, len = pieces.length; i < len; i++) {
           moves.add(buildMove(board, from, to, flags, pieces[i]));
         }
@@ -640,6 +654,7 @@ class Chess {
         i += 7;
         continue;
       }
+      if (!isOnBoard(i)) continue;
 
       final piece = board[i];
       if (piece == null || piece.color != us) {
@@ -649,20 +664,22 @@ class Chess {
       if (piece.type == pawn) {
         /* single square, non-capturing */
         final square = i + pawnOffsets[us]![0];
-        if (board[square] == null) {
+        if (isOnBoard(square) && board[square] == null) {
           addMove(board, moves, i, square, bitsNormal);
 
           /* double square */
-          final square2 = i + pawnOffsets[us]![1];
-          if (secondRank[us] == rank(i) && board[square2] == null) {
-            addMove(board, moves, i, square2, bitsBigPawn);
+          if (allowDoubleStep) {
+            final square2 = i + pawnOffsets[us]![1];
+            if (secondRank[us] == rank(i) && isOnBoard(square2) && board[square2] == null) {
+              addMove(board, moves, i, square2, bitsBigPawn);
+            }
           }
         }
 
         /* pawn captures */
         for (var j = 2; j < 4; j++) {
           var square = i + pawnOffsets[us]![j];
-          if ((square & 0x88) != 0) continue;
+          if (!isOnBoard(square)) continue;
 
           if (board[square] != null && board[square]!.color == them) {
             addMove(board, moves, i, square, bitsCapture);
@@ -677,7 +694,7 @@ class Chess {
 
           while (true) {
             square += offset;
-            if ((square & 0x88) != 0) break;
+            if (!isOnBoard(square)) break;
 
             if (board[square] == null) {
               addMove(board, moves, i, square, bitsNormal);
@@ -800,6 +817,7 @@ class Chess {
         i += 7;
         continue;
       }
+      if (!isOnBoard(i)) continue;
 
       /* if empty square or wrong color */
       final piece = board[i];
@@ -827,7 +845,7 @@ class Chess {
 
         var blocked = false;
         while (j != square) {
-          if ((j & 0x88) != 0 || board[j] != null) {
+          if (!isOnBoard(j) || board[j] != null) {
             blocked = true;
             break;
           }

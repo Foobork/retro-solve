@@ -47,6 +47,28 @@ async function handleLoadNnue(filename) {
   }
 }
 
+async function handleLoadVariants(filename) {
+  try {
+    self.postMessage('WORKER_LOG: Fetching variants file ' + filename + ' ...');
+    const url = new URL(filename, self.location.href).href;
+    const res = await fetch(url);
+    if (!res.ok) {
+      self.postMessage('WORKER_ERROR: Variants file ' + filename + ' not found (' + res.status + ')');
+      return;
+    }
+    const buf = await res.arrayBuffer();
+    if (engine && engine.FS) {
+      engine.FS.writeFile(filename, new Uint8Array(buf));
+      engine.postMessage('setoption name VariantPath value ' + filename);
+      self.postMessage('WORKER_LOG: Variants file ' + filename + ' (' + buf.byteLength + ' bytes) mounted successfully');
+    }
+  } catch (e) {
+    self.postMessage('WORKER_ERROR: Failed to load variants file ' + filename + ': ' + e);
+  } finally {
+    self.postMessage('WORKER_VARIANTS_DONE');
+  }
+}
+
 function send(cmd) {
   if (cmd === 'quit') {
     try {
@@ -61,6 +83,15 @@ function send(cmd) {
     const filename = cmd.substring('LOAD_NNUE '.length).trim();
     if (engine) {
       handleLoadNnue(filename);
+    } else {
+      messageQueue.push(cmd);
+    }
+    return;
+  }
+  if (cmd.startsWith('LOAD_VARIANTS ')) {
+    const filename = cmd.substring('LOAD_VARIANTS '.length).trim();
+    if (engine) {
+      handleLoadVariants(filename);
     } else {
       messageQueue.push(cmd);
     }
@@ -103,6 +134,8 @@ try {
         const nextCmd = messageQueue.shift();
         if (nextCmd.startsWith('LOAD_NNUE ')) {
           handleLoadNnue(nextCmd.substring('LOAD_NNUE '.length).trim());
+        } else if (nextCmd.startsWith('LOAD_VARIANTS ')) {
+          handleLoadVariants(nextCmd.substring('LOAD_VARIANTS '.length).trim());
         } else {
           engine.postMessage(nextCmd);
         }

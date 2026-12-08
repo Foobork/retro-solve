@@ -253,6 +253,16 @@ class FairyStockfishService implements EngineService {
     try {
       await _sendAndWaitFor('uci', 'uciok');
 
+      if (_variant == DatasetVariant.minihouse) {
+        final variantPath = _resolveVariantIniPath();
+        if (variantPath != null) {
+          _writeLine('setoption name VariantPath value $variantPath');
+          print('[engine] Using VariantPath: $variantPath');
+        } else {
+          print('[engine] Warning: variants.ini not found for minihouse.');
+        }
+      }
+
       if (!_useNNUE) {
         _writeLine('setoption name Use NNUE value false');
       }
@@ -276,6 +286,8 @@ class FairyStockfishService implements EngineService {
           print('[engine] No horde*.nnue EvalFile found.');
         } else if (_variant == DatasetVariant.racingKings) {
           print('[engine] No racingkings*.nnue EvalFile found.');
+        } else if (_variant == DatasetVariant.minihouse) {
+          print('[engine] No minihouse*.nnue EvalFile found.');
         }
       }
       
@@ -564,6 +576,8 @@ class FairyStockfishService implements EngineService {
       regex = RegExp(r'^horde.*\.nnue$', caseSensitive: false);
     } else if (_variant == DatasetVariant.racingKings) {
       regex = RegExp(r'^racingkings.*\.nnue$', caseSensitive: false);
+    } else if (_variant == DatasetVariant.minihouse) {
+      regex = RegExp(r'^minihouse.*\.nnue$', caseSensitive: false);
     } else {
       return null;
     }
@@ -582,6 +596,35 @@ class FairyStockfishService implements EngineService {
       }
     }
 
+    return null;
+  }
+
+  String? _resolveVariantIniPath() {
+    final candidates = <Directory>[];
+    final cwd = Directory.current.path;
+    candidates.add(Directory(cwd));
+
+    var probe = Directory(cwd);
+    for (var i = 0; i < 6; i++) {
+      candidates.add(probe);
+      final parent = probe.parent;
+      if (parent.path == probe.path) break;
+      probe = parent;
+    }
+
+    final exeDir = Directory(File(Platform.resolvedExecutable).parent.path);
+    candidates.add(exeDir);
+
+    final seen = <String>{};
+    for (final dir in candidates) {
+      final dirPath = dir.path;
+      if (!seen.add(dirPath)) continue;
+      if (!dir.existsSync()) continue;
+      final file = File('${dir.path}${Platform.pathSeparator}variants.ini');
+      if (file.existsSync()) {
+        return file.path;
+      }
+    }
     return null;
   }
 

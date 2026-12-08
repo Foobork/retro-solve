@@ -4189,6 +4189,8 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return HordeChess();
       case DatasetVariant.racingKings:
         return RacingKingsChess();
+      case DatasetVariant.minihouse:
+        return MinihouseChess();
       case DatasetVariant.standard:
         return Chess();
     }

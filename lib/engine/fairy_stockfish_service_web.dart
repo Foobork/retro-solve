@@ -85,6 +85,8 @@ class FairyStockfishService implements EngineService {
         return 'horde.nnue';
       case DatasetVariant.racingKings:
         return 'racingkings.nnue';
+      case DatasetVariant.minihouse:
+        return 'minihouse.nnue';
       case DatasetVariant.standard:
         return 'chess.nnue';
     }
@@ -169,6 +171,10 @@ class FairyStockfishService implements EngineService {
       await _waitForLine('uciok', timeout: const Duration(seconds: 60));
       _writeLine('setoption name Threads value 1');
       _writeLine('setoption name Hash value 16');
+      if (_variant == DatasetVariant.minihouse) {
+        _writeLine('LOAD_VARIANTS variants.ini');
+        await _waitForLine('WORKER_VARIANTS_DONE', timeout: const Duration(seconds: 30));
+      }
       _writeLine('setoption name UCI_Variant value ${uciVariantForDataset(_variant)}');
       _writeLine('LOAD_NNUE ${_nnueFilenameForVariant(_variant)}');
       await _waitForLine('WORKER_NNUE_DONE', timeout: const Duration(seconds: 90));

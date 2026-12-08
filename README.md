@@ -54,8 +54,10 @@ Place the `.nnue` file(s) directly in the project base directory:
 | **Atomic** | `atomic-2cf13ff256cc.nnue` | [Download](https://fairy-stockfish.github.io/nnue/) |
 | **Horde** | `horde-28173ddccabe.nnue` | [Download](https://fairy-stockfish.github.io/nnue/) |
 | **Racing Kings** | `racingkings-636b95f085e3.nnue` | [Download](https://fairy-stockfish.github.io/nnue/) |
+| **Minihouse** | `minihouse-d415b4dbfe2c.nnue` | [Download](https://fairy-stockfish.github.io/nnue/) |
 
 > **Note:** If an NNUE file is not present in the project directory for a given variant, RetroSolve will automatically fall back to Classical (handcrafted) evaluation mode.
+> **Minihouse caveat:** Upstream Fairy-Stockfish currently has a ~0.5 pawn evaluation bias toward Black on 6×6 Minihouse in both classical and NNUE ([Fairy-Stockfish#1113](https://github.com/fairy-stockfish/Fairy-Stockfish/issues/1113)).
 
 ---
 

@@ -95,20 +95,21 @@ class _ChessBoardState extends State<ChessBoard> {
     return ValueListenableBuilder<Chess>(
       valueListenable: widget.controller,
       builder: (context, game, _) {
+        final boardDim = game.boardFiles;
         final boardWidget = Stack(
           children: [
             AspectRatio(
               aspectRatio: 1.0,
               child: LayoutBuilder(
                 builder: (context, boxConstraints) {
-                  final squareSize = boxConstraints.maxWidth / 8;
+                  final squareSize = boxConstraints.maxWidth / boardDim;
                   return GridView.builder(
-                    gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 8),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: boardDim),
                     itemBuilder: (context, index) {
-                      var row = index ~/ 8;
-                      var column = index % 8;
-                      var boardRank = widget.boardOrientation == black ? '${row + 1}' : '${(7 - row) + 1}';
-                      var boardFile = widget.boardOrientation == white ? _files[column] : _files[7 - column];
+                      var row = index ~/ boardDim;
+                      var column = index % boardDim;
+                      var boardRank = widget.boardOrientation == black ? '${row + 1}' : '${(boardDim - 1 - row) + 1}';
+                      var boardFile = widget.boardOrientation == white ? _files[column] : _files[boardDim - 1 - column];
 
                       var squareName = '$boardFile$boardRank';
                       var pieceOnSquare = game.get(squareName);
@@ -203,7 +204,7 @@ class _ChessBoardState extends State<ChessBoard> {
                       final isPawnPromotion = pieceMoveData.pieceType.toUpperCase() == "P" &&
                           pieceMoveData.pieceColor == moveColor &&
                           !pieceMoveData.squareName.startsWith('@') &&
-                          ((squareName[1] == "8" && pieceMoveData.pieceColor == white) ||
+                          ((squareName[1] == '${game.boardRanks}' && pieceMoveData.pieceColor == white) ||
                               (squareName[1] == "1" && pieceMoveData.pieceColor == black));
 
                       if (isPawnPromotion) {
@@ -211,6 +212,7 @@ class _ChessBoardState extends State<ChessBoard> {
                           context,
                           color: pieceMoveData.pieceColor,
                           isAntichess: game.isAntichess,
+                          allowQueen: game.promotionPieces.contains(PieceType.queen),
                         );
 
                         if (val != null) {
@@ -242,7 +244,7 @@ class _ChessBoardState extends State<ChessBoard> {
                     child: dragTarget,
                   );
                 },
-                itemCount: 64,
+                itemCount: boardDim * boardDim,
                 shrinkWrap: true,
                 physics: const NeverScrollableScrollPhysics(),
               );
@@ -255,7 +257,7 @@ class _ChessBoardState extends State<ChessBoard> {
                   aspectRatio: 1.0,
                   child: CustomPaint(
                     child: Container(),
-                    painter: _ArrowPainter(widget.arrows, widget.boardOrientation),
+                    painter: _ArrowPainter(widget.arrows, widget.boardOrientation, boardDim),
                   ),
                 ),
               ),
@@ -295,7 +297,7 @@ class _ChessBoardState extends State<ChessBoard> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      _buildPocket(game, topColor, pocketHeight, boardSize / 8),
+                      _buildPocket(game, topColor, pocketHeight, boardSize / boardDim),
                       const SizedBox(height: 4.0),
                       SizedBox(
                         width: boardSize,
@@ -303,7 +305,7 @@ class _ChessBoardState extends State<ChessBoard> {
                         child: boardWidget,
                       ),
                       const SizedBox(height: 4.0),
-                      _buildPocket(game, bottomColor, pocketHeight, boardSize / 8),
+                      _buildPocket(game, bottomColor, pocketHeight, boardSize / boardDim),
                     ],
                   ),
                 ),
@@ -336,7 +338,7 @@ class _ChessBoardState extends State<ChessBoard> {
 
   Widget _buildPocket(CrazyhouseChess game, PlayerColor color, double height, [double? squareSize]) {
     final pocket = game.pockets[color]!;
-    final types = [PieceType.queen, PieceType.rook, PieceType.bishop, PieceType.knight, PieceType.pawn];
+    final types = game.pocketPieceTypes;
     final pieceSize = (height - 8.0).clamp(16.0, 36.0);
 
     return Container(
@@ -457,7 +459,12 @@ class _ChessBoardState extends State<ChessBoard> {
   }
 
   /// Show dialog when pawn reaches last square
-  Future<String?> _promotionDialog(BuildContext context, {PlayerColor color = white, bool isAntichess = false}) async {
+  Future<String?> _promotionDialog(
+    BuildContext context, {
+    PlayerColor color = white,
+    bool isAntichess = false,
+    bool allowQueen = true,
+  }) async {
     final isWhite = color == white;
 
     Widget promoButton(String code, Widget pieceWidget, String label) {
@@ -500,8 +507,10 @@ class _ChessBoardState extends State<ChessBoard> {
                   promoButton('k', isWhite ? WhiteKing() : BlackKing(), 'King'),
                   const SizedBox(width: 8),
                 ],
-                promoButton('q', isWhite ? WhiteQueen() : BlackQueen(), 'Queen'),
-                const SizedBox(width: 8),
+                if (allowQueen) ...[
+                  promoButton('q', isWhite ? WhiteQueen() : BlackQueen(), 'Queen'),
+                  const SizedBox(width: 8),
+                ],
                 promoButton('r', isWhite ? WhiteRook() : BlackRook(), 'Rook'),
                 const SizedBox(width: 8),
                 promoButton('b', isWhite ? WhiteBishop() : BlackBishop(), 'Bishop'),
@@ -671,13 +680,14 @@ class PieceMoveData {
 class _ArrowPainter extends CustomPainter {
   List<BoardArrow> arrows;
   PlayerColor boardOrientation;
+  int boardDim;
 
-  _ArrowPainter(this.arrows, this.boardOrientation);
+  _ArrowPainter(this.arrows, this.boardOrientation, [this.boardDim = 8]);
 
   @override
   void paint(Canvas canvas, Size size) {
-    var blockSize = size.width / 8;
-    var halfBlockSize = size.width / 16;
+    var blockSize = size.width / boardDim;
+    var halfBlockSize = blockSize / 2;
 
     for (var arrow in arrows) {
       var startFile = _files.indexOf(arrow.from[0]);
@@ -691,15 +701,15 @@ class _ArrowPainter extends CustomPainter {
       int effectiveColumnEnd = 0;
 
       if (boardOrientation == PlayerColor.black) {
-        effectiveColumnStart = 7 - startFile;
-        effectiveColumnEnd = 7 - endFile;
+        effectiveColumnStart = (boardDim - 1) - startFile;
+        effectiveColumnEnd = (boardDim - 1) - endFile;
         effectiveRowStart = startRank;
         effectiveRowEnd = endRank;
       } else {
         effectiveColumnStart = startFile;
         effectiveColumnEnd = endFile;
-        effectiveRowStart = 7 - startRank;
-        effectiveRowEnd = 7 - endRank;
+        effectiveRowStart = (boardDim - 1) - startRank;
+        effectiveRowEnd = (boardDim - 1) - endRank;
       }
 
       var startOffset = Offset(((effectiveColumnStart + 1) * blockSize) - halfBlockSize,
@@ -750,6 +760,8 @@ class _ArrowPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_ArrowPainter oldDelegate) {
-    return arrows != oldDelegate.arrows;
+    return arrows != oldDelegate.arrows ||
+        boardDim != oldDelegate.boardDim ||
+        boardOrientation != oldDelegate.boardOrientation;
   }
 }

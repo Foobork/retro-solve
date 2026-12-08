@@ -11,6 +11,8 @@ class CrazyhouseChess extends Chess {
   @override
   bool get isCrazyhouse => true;
 
+  List<PieceType> get pocketPieceTypes => const [queen, rook, bishop, knight, pawn];
+
   @override
   void clear() {
     pockets = {
@@ -75,12 +77,12 @@ class CrazyhouseChess extends Chess {
 
     String pocketStr = '';
     final pocketWhite = pockets[white]!;
-    for (final type in [queen, rook, bishop, knight, pawn]) {
+    for (final type in pocketPieceTypes) {
       final count = pocketWhite[type] ?? 0;
       pocketStr += type.name.toUpperCase() * count;
     }
     final pocketBlack = pockets[black]!;
-    for (final type in [queen, rook, bishop, knight, pawn]) {
+    for (final type in pocketPieceTypes) {
       final count = pocketBlack[type] ?? 0;
       pocketStr += type.name.toLowerCase() * count;
     }
@@ -105,7 +107,7 @@ class CrazyhouseChess extends Chess {
 
     final us = turn;
     final pocket = pockets[us]!;
-    for (final type in [queen, rook, bishop, knight, pawn]) {
+    for (final type in pocketPieceTypes) {
       final count = pocket[type] ?? 0;
       if (count > 0) {
         for (var i = Chess.squaresA8; i <= Chess.squaresH1; i++) {
@@ -113,8 +115,9 @@ class CrazyhouseChess extends Chess {
             i += 7;
             continue;
           }
+          if (!isOnBoard(i)) continue;
           if (board[i] == null) {
-            if (type == pawn && (Chess.rank(i) == Chess.rank1 || Chess.rank(i) == Chess.rank8)) {
+            if (type == pawn && (Chess.rank(i) == Chess.rank1 || Chess.rank(i) == topRank)) {
               continue;
             }
             final dropMove = Move(us, i, i, Chess.bitsDrop, type, null, null);

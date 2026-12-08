@@ -37,6 +37,8 @@ Future<void> importGraph(String filename) async {
       variant = 'horde';
     } else if (lower.contains('racingkings')) {
       variant = 'racingkings';
+    } else if (lower.contains('minihouse')) {
+      variant = 'minihouse';
     }
 
     print("Opening database for variant $variant at $dbPath");
@@ -231,6 +233,8 @@ Chess createGameForVariant(String variant) {
     return HordeChess();
   } else if (lower.contains('racingkings')) {
     return RacingKingsChess();
+  } else if (lower.contains('minihouse')) {
+    return MinihouseChess();
   } else {
     return Chess();
   }

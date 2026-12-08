@@ -158,6 +158,8 @@ String uciVariantForDataset(DatasetVariant variant) {
       return 'horde';
     case DatasetVariant.racingKings:
       return 'racingkings';
+    case DatasetVariant.minihouse:
+      return 'minihouse';
   }
 }
 

@@ -9,6 +9,7 @@ enum DatasetVariant {
   atomic,
   horde,
   racingKings,
+  minihouse,
 }
 
 extension DatasetVariantX on DatasetVariant {
@@ -30,6 +31,8 @@ extension DatasetVariantX on DatasetVariant {
         return 'Horde';
       case DatasetVariant.racingKings:
         return 'Racing Kings';
+      case DatasetVariant.minihouse:
+        return 'Minihouse';
     }
   }
 
@@ -51,6 +54,8 @@ extension DatasetVariantX on DatasetVariant {
         return 'data/Horde.txt';
       case DatasetVariant.racingKings:
         return 'data/RacingKings.txt';
+      case DatasetVariant.minihouse:
+        return 'data/Minihouse.txt';
     }
   }
 

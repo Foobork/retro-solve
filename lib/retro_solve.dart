@@ -170,7 +170,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final bool isBoardDisabled =
-        _isExploring || _isAnalyzingGame || _isExploringHistory || _isBatchEvaluating || _isLoadingVariant || _isPickingFile || _isSolving || _isMateSolving || _isSkippingToLeaf;
+        _isExploring || _isAnalyzingGame || _isExploringHistory || _isBatchEvaluating || _isLoadingVariant || _isPickingFile || _isSolving || _isMateSolving || _isSkippingToLeaf || _isCyborgBusy;
 
     final lastMove = _controller.game.history.isNotEmpty ? _controller.game.history.last.move : null;
     final lastMoveFrom = lastMove?.fromAlgebraic;
@@ -340,14 +340,20 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       spacing: 2,
       runSpacing: 2,
       children: [
-        _button("reset", isBoardDisabled ? null : _reset),
-        _button("back", isBoardDisabled ? null : _back),
-        _button("skip", isBoardDisabled ? null : _skipToLeaf, tooltip: "Skip to leaf down main line"),
+        _button("reset", (isBoardDisabled || _isCyborgMode) ? null : _reset),
+        _button("back", (_isExploring || _isAnalyzingGame || _isExploringHistory || _isBatchEvaluating || _isLoadingVariant || _isPickingFile || _isSolving || _isMateSolving || _isSkippingToLeaf) ? null : _back,
+            tooltip: _isCyborgMode ? "Backtrack to last human move" : null),
+        _button("skip", (isBoardDisabled || _isCyborgMode) ? null : _skipToLeaf, tooltip: "Skip to leaf down main line"),
         _button("flip", _flip),
+        _button(_isCyborgMode ? "stop cyborg" : "cyborg",
+            (_isPickingFile || _isExploring || _isAnalyzingGame || _isExploringHistory || _isSolving || _isMateSolving || _isSkippingToLeaf)
+                ? null
+                : _cyborgToggle,
+            tooltip: _isCyborgMode ? "Stop Cyborg Mode" : "Start Cyborg Mode (human-in-the-loop mate solver)"),
         _button(_isExploring && !_isExploring1Ply ? "stop exploring" : "explore",
-            (_isPickingFile || _isExploring1Ply || _isMateSolving || ((_isAnalyzingGame || _isExploringHistory) && !_isExploring)) ? null : _exploreToggle),
+            (_isCyborgMode || _isPickingFile || _isExploring1Ply || _isMateSolving || ((_isAnalyzingGame || _isExploringHistory) && !_isExploring)) ? null : _exploreToggle),
         _button(_isExploring1Ply ? "stop 1-ply" : "explore 1-ply",
-            (_isPickingFile || _isAnalyzingGame || _isExploringHistory || _isMateSolving || (_isExploring && !_isExploring1Ply))
+            (_isCyborgMode || _isPickingFile || _isAnalyzingGame || _isExploringHistory || _isMateSolving || (_isExploring && !_isExploring1Ply))
                 ? null
                 : _explore1PlyToggle),
         if (_isMateSolving)
@@ -403,6 +409,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _movesTable(),
                 const SizedBox(height: 16),
                 _moveHistoryWidget(width: (constraints.maxWidth - 24).clamp(280.0, 572.0)),
+                if (_isCyborgMode) ...[
+                  const SizedBox(height: 12),
+                  _cyborgStatusBanner(width: (constraints.maxWidth - 24).clamp(280.0, 572.0)),
+                ],
                 if (_isSolving) ...[
                   const SizedBox(height: 12),
                   _solveProgressWidget(width: (constraints.maxWidth - 24).clamp(280.0, 572.0)),
@@ -470,6 +480,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         _moveHistoryWidget(width: columnWidth * 2),
+                                        if (_isCyborgMode) ...[
+                                          const SizedBox(height: 12),
+                                          _cyborgStatusBanner(width: columnWidth * 2),
+                                        ],
                                         if (_isSolving) ...[
                                           const SizedBox(height: 12),
                                           _solveProgressWidget(width: columnWidth * 2),
@@ -567,6 +581,34 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isExploring1Ply = false;
   bool _isExploringHistory = false;
   bool _isMateSolving = false;
+  bool _isCyborgMode = false;
+  bool _isCyborgBusy = false;
+  PlayerColor _cyborgAttackingColor = white;
+  String _cyborgStatus = '';
+  String? _cyborgWaitingBfen;
+  int _cyborgSeq = 0;
+
+  @visibleForTesting
+  bool get isCyborgMode => _isCyborgMode;
+
+  @visibleForTesting
+  bool get isCyborgBusy => _isCyborgBusy;
+
+  @visibleForTesting
+  String get cyborgStatus => _cyborgStatus;
+
+  @visibleForTesting
+  PlayerColor get cyborgAttackingColor => _cyborgAttackingColor;
+
+  @visibleForTesting
+  Future<void> startCyborgModeForTest({PlayerColor? attackingColor}) =>
+      _startCyborgMode(attackingColor: attackingColor);
+
+  @visibleForTesting
+  void stopCyborgModeForTest() => _stopCyborgMode();
+
+  @visibleForTesting
+  void backForTest() => _back();
   String _mateSolverTitle = "";
   String _mateSolverStatus = "";
   int _mateSolverNodesCount = 0;
@@ -1296,7 +1338,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           });
 
           // Auto-populate node directly if not in database and depth is sufficient
-          if (_isExploring || _isAnalyzingGame || _isBatchEvaluating) return;
+          if (_isExploring || _isAnalyzingGame || _isBatchEvaluating || _isCyborgBusy) return;
           final bfen = _controller.game.bfen;
           final existingAssigned = graph.v[bfen]?.assigned;
           if (_engineEvals.isNotEmpty) {
@@ -1326,29 +1368,32 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     graph.solveBfen(bfen);
                   }
                 }
+                  if (mounted && _controller.game.bfen == bfen) {
+                    setState(() {
+                      _knownMovesToSan();
+                      final assigned = graph.v[bfen]?.assigned;
+                      final computed = graph.v[bfen]?.computed;
+                      if (computed != null) {
+                        final bool isSameAsAssigned = assigned != null && computed == assigned;
+                        _eval = isSameAsAssigned
+                            ? assigned.format()
+                            : '(${computed.format()})';
+                      } else if (assigned != null) {
+                        _eval = assigned.format();
+                      }
+                      if (_evalController.text != _eval) {
+                        _evalController.text = _eval;
+                      }
+                    });
+                  }
+                }
                 if (mounted && _controller.game.bfen == bfen) {
-                  setState(() {
-                    _knownMovesToSan();
-                    final assigned = graph.v[bfen]?.assigned;
-                    final computed = graph.v[bfen]?.computed;
-                    if (computed != null) {
-                      final bool isSameAsAssigned = assigned != null && computed == assigned;
-                      _eval = isSameAsAssigned
-                          ? assigned.format()
-                          : '(${computed.format()})';
-                    } else if (assigned != null) {
-                      _eval = assigned.format();
-                    }
-                    if (_evalController.text != _eval) {
-                      _evalController.text = _eval;
-                    }
-                  });
+                  _wakeCyborgIfDtwFound(bfen);
                 }
               }
             }
           }
-        }
-      });
+        });
     }
   });
     _update();
@@ -1434,6 +1479,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _setVariant(DatasetVariant? v) async {
     if (v == null) return;
     if (v == _variant) return;
+    if (_isCyborgMode) {
+      _stopCyborgMode();
+    }
 
     setState(() {
       _variant = v;
@@ -1547,18 +1595,34 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     // Backsolve asynchronously in background only when needed without blocking navigation
-    if (_interactiveBacksolving && !_isExploring && !_isAnalyzingGame) {
+    if (_interactiveBacksolving && !_isExploring && !_isAnalyzingGame && !_isCyborgBusy) {
       if (graph is CachedGraph) {
         (graph as CachedGraph).solveBfenAsync(a).then((_) {
-          if (mounted && seq == _chessBoardListenerSeq) setState(_update);
+          if (mounted && seq == _chessBoardListenerSeq) {
+            setState(_update);
+            _wakeCyborgIfDtwFound(a);
+          }
         });
       } else {
         final needsSolve = hasNewTerminalAssignment || graph.v[a]?.effectiveEval == null;
         if (needsSolve) {
           graph.solveBfen(a);
-          if (mounted && seq == _chessBoardListenerSeq) setState(_update);
+          if (mounted && seq == _chessBoardListenerSeq) {
+            setState(_update);
+            _wakeCyborgIfDtwFound(a);
+          }
         }
       }
+    }
+
+    // If Cyborg Mode is waiting for a human move and the board position changed, resume automation
+    if (_isCyborgMode &&
+        !_isCyborgBusy &&
+        !_isMateSolving &&
+        _cyborgWaitingBfen != null &&
+        a != _cyborgWaitingBfen) {
+      _cyborgWaitingBfen = null;
+      _runCyborgStep();
     }
   }
 
@@ -1595,8 +1659,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       _evalController.text = _eval;
     }
     if (_engineAvailable) {
-      _engineEvalPending = true;
-      _requestEngineEval();
+      if (!_isCyborgBusy) {
+        _engineEvalPending = true;
+        _requestEngineEval();
+      }
     } else {
       _engineEvalPending = false;
       _engineEvals = [];
@@ -1640,15 +1706,22 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 if (_interactiveBacksolving) {
                   if (graph is CachedGraph) {
                     (graph as CachedGraph).solveBfenAsync(bfen).then((_) {
-                      if (mounted) setState(_update);
+                      if (mounted) {
+                        setState(_update);
+                        _wakeCyborgIfDtwFound(bfen);
+                      }
                     });
                   } else {
                     graph.solveBfen(bfen);
                     _knownMovesToSan();
+                    Future.microtask(() => _wakeCyborgIfDtwFound(bfen));
                   }
                 } else {
                   _knownMovesToSan();
+                  Future.microtask(() => _wakeCyborgIfDtwFound(bfen));
                 }
+              } else {
+                Future.microtask(() => _wakeCyborgIfDtwFound(bfen));
               }
             }
           }
@@ -1728,6 +1801,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   void _back() {
     if (_isExploring) return;
+    if (_isCyborgMode) {
+      _cyborgBackToLastHumanMove();
+      return;
+    }
     _controller.undoMove();
   }
 
@@ -2526,7 +2603,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return false;
     }
 
-    attackingColor ??= _determineAttackingColor();
+    attackingColor ??= _isCyborgMode ? _cyborgAttackingColor : _determineAttackingColor();
     final targetColor = attackingColor == white ? 'white' : 'black';
 
     final startDesc = _formatStartPositionDescription(attackingColor);
@@ -2629,7 +2706,606 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       print('[mate-solver] Mate solver ended/stopped in ${_formatDuration(elapsed)}.');
     }
+    if (_isCyborgMode && mounted && proven) {
+      _cyborgWaitingBfen = null;
+      _runCyborgStep();
+    }
     return proven;
+  }
+
+  void _wakeCyborgIfDtwFound(String bfen) {
+    if (_isCyborgMode &&
+        !_isCyborgBusy &&
+        !_isMateSolving &&
+        mounted &&
+        _controller.game.bfen == bfen &&
+        _isCyborgAttackerWinDtw(graph.v[bfen]?.effectiveEval)) {
+      _cyborgWaitingBfen = null;
+      _runCyborgStep();
+    }
+  }
+
+  Future<void> _backsolveBfen(String bfen) async {
+    if (graph is CachedGraph) {
+      await (graph as CachedGraph).solveBfenAsync(bfen);
+    } else {
+      graph.solveBfen(bfen);
+    }
+  }
+
+  bool _isCyborgAttackerWinDtw(PositionEval? eval) {
+    if (eval == null || eval.dtw == null) return false;
+    return _cyborgAttackingColor == white
+        ? eval.result == GameResult.whiteWins
+        : eval.result == GameResult.blackWins;
+  }
+
+  bool _isCyborgDefenderWinOrDraw(PositionEval? eval) {
+    if (eval == null) return false;
+    if (eval.result == GameResult.draw) return true;
+    return _cyborgAttackingColor == white
+        ? eval.result == GameResult.blackWins
+        : eval.result == GameResult.whiteWins;
+  }
+
+  Set<String> _currentHistoryBfens() {
+    final result = <String>{};
+    final scratch = _controller.game.copy();
+    result.add(scratch.bfen);
+    while (scratch.history.isNotEmpty) {
+      scratch.undoMove();
+      result.add(scratch.bfen);
+    }
+    return result;
+  }
+
+  Widget _cyborgStatusBanner({double? width}) {
+    final busy = _isCyborgBusy;
+    final bgColor = busy ? Colors.deepPurple.shade50 : Colors.teal.shade50;
+    final borderColor = busy ? Colors.deepPurple.shade300 : Colors.teal.shade400;
+    final accentColor = busy ? Colors.deepPurple.shade700 : Colors.teal.shade800;
+
+    return Container(
+      key: const ValueKey('cyborg-status-banner'),
+      width: width,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor),
+      ),
+      child: Row(
+        children: [
+          ExcludeSemantics(
+            child: busy
+                ? SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(accentColor),
+                    ),
+                  )
+                : Icon(Icons.smart_toy, size: 16, color: accentColor),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: ExcludeSemantics(
+              child: Text(
+                'Cyborg: $_cyborgStatus',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: accentColor,
+                ),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+          if (!busy && !_isMateSolving && _engineAvailable && _controller.game.turn == _cyborgAttackingColor)
+            TextButton(
+              onPressed: () => _startMateSolver(attackingColor: _cyborgAttackingColor),
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: Size.zero,
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('Prove Mate', style: TextStyle(fontSize: 12)),
+            ),
+          TextButton(
+            onPressed: _stopCyborgMode,
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Stop', style: TextStyle(fontSize: 12)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _cyborgToggle() {
+    if (_isCyborgMode) {
+      _stopCyborgMode();
+    } else {
+      _startCyborgMode();
+    }
+  }
+
+  Future<void> _startCyborgMode({PlayerColor? attackingColor}) async {
+    if (_isCyborgMode ||
+        _isExploring ||
+        _isSolving ||
+        _isAnalyzingGame ||
+        _isExploringHistory ||
+        _isMateSolving) {
+      return;
+    }
+
+    final targetColor = attackingColor ?? _determineAttackingColor();
+    setState(() {
+      _isCyborgMode = true;
+      _isCyborgBusy = false;
+      _cyborgAttackingColor = targetColor;
+      _cyborgWaitingBfen = null;
+      _cyborgStatus = 'Starting Cyborg Mode (${targetColor == white ? "White" : "Black"})...';
+    });
+    WakelockPlus.enable();
+    await _runCyborgStep();
+  }
+
+  void _stopCyborgMode({String? snackbarMessage}) {
+    if (!_isCyborgMode) return;
+    _cyborgSeq++;
+    WakelockPlus.disable();
+    setState(() {
+      _isCyborgMode = false;
+      _isCyborgBusy = false;
+      _cyborgWaitingBfen = null;
+      _cyborgStatus = '';
+      _update();
+    });
+    if (snackbarMessage != null && mounted) {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(snackbarMessage),
+          duration: const Duration(seconds: 3),
+        ),
+      );
+    }
+  }
+
+  void _cyborgBackToLastHumanMove() {
+    if (!_isCyborgMode) return;
+    _cyborgSeq++;
+    final wasBusy = _isCyborgBusy;
+    _isCyborgBusy = false;
+    _cyborgWaitingBfen = null;
+
+    if (_controller.game.history.isEmpty) {
+      setState(() {
+        _cyborgWaitingBfen = _controller.game.bfen;
+        _cyborgStatus =
+            'At start position — your turn (${_cyborgAttackingColor == white ? "White" : "Black"})';
+        _update();
+      });
+      return;
+    }
+
+    // Always undo at least 1 ply, then keep undoing until it is the human's (attacker's) turn
+    _controller.undoMove();
+    while (_controller.game.history.isNotEmpty &&
+        _controller.game.turn != _cyborgAttackingColor) {
+      _controller.undoMove();
+    }
+
+    final colorName = _cyborgAttackingColor == white ? 'White' : 'Black';
+    setState(() {
+      _cyborgWaitingBfen = _controller.game.bfen;
+      _cyborgStatus = _controller.game.turn == _cyborgAttackingColor
+          ? 'Your turn ($colorName) — make a move or run Mate Solver'
+          : (wasBusy
+              ? 'Paused at start ($colorName attacking) — press Cyborg or make a move'
+              : 'At start position — make a move');
+      _update();
+    });
+  }
+
+  Future<void> _runCyborgStep() async {
+    if (!_isCyborgMode || !mounted || _isMateSolving) return;
+    final stepSeq = ++_cyborgSeq;
+
+    if (mounted) {
+      setState(() {
+        _isCyborgBusy = true;
+        _cyborgWaitingBfen = null;
+      });
+    }
+
+    try {
+      while (_isCyborgMode && mounted && stepSeq == _cyborgSeq && !_isMateSolving) {
+        final bfen = _controller.game.bfen;
+        if (graph is CachedGraph) {
+          await (graph as CachedGraph).prefetchPositions([bfen]);
+        }
+        if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+        // 1. Assign terminal evaluation if position is game over, or detect immediate mate-in-1
+        if (_controller.game.gameOver) {
+          final termEval = _controller.game.terminalEvaluation;
+          if (termEval != null && graph.v[bfen]?.assigned == null) {
+            graph.assign(bfen, termEval);
+            graph.v[bfen]?.inDatabase = true;
+            await _backsolveBfen(bfen);
+          }
+        } else if (_controller.game.turn == _cyborgAttackingColor &&
+            !_isCyborgAttackerWinDtw(graph.v[bfen]?.effectiveEval)) {
+          final scratch = _controller.game.copy();
+          for (final move in scratch.generateMoves()) {
+            scratch.makeMove(move);
+            final isOver = scratch.gameOver;
+            final termEval = isOver ? scratch.terminalEvaluation : null;
+            final childBfen = isOver ? scratch.bfen : null;
+            scratch.undoMove();
+            if (isOver && termEval != null && childBfen != null) {
+              final posEval = PositionEval.fromLegacyScore(termEval);
+              if (_isCyborgAttackerWinDtw(posEval)) {
+                graph.addLink(bfen, childBfen);
+                if (graph.v[childBfen]?.assigned == null) {
+                  graph.assign(childBfen, termEval);
+                  graph.v[childBfen]?.inDatabase = true;
+                }
+                await _backsolveBfen(childBfen);
+                break;
+              }
+            }
+          }
+        }
+        if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+        // 2. Check if current position has a proven DTW
+        final currentEval = graph.v[bfen]?.effectiveEval;
+        if (_isCyborgAttackerWinDtw(currentEval)) {
+          await _backsolveBfen(bfen);
+          if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+          if (_controller.game.history.isEmpty) {
+            _stopCyborgMode(
+              snackbarMessage: 'Cyborg: Start position solved (${currentEval!.format()})!',
+            );
+            return;
+          }
+
+          setState(() {
+            _cyborgStatus = 'DTW found (${currentEval!.format()}) — backtracking...';
+          });
+          _controller.undoMove();
+          if (mounted) setState(_update);
+          await Future.delayed(const Duration(milliseconds: 50));
+          continue;
+        }
+
+        // If position is a proven draw or defender win, pause so human can inspect / press Back
+        if (_isCyborgDefenderWinOrDraw(currentEval)) {
+          setState(() {
+            _isCyborgBusy = false;
+            _cyborgWaitingBfen = bfen;
+            _cyborgStatus =
+                '${currentEval!.format()} — press Back to try another move';
+            _update();
+          });
+          return;
+        }
+
+        // 3. Defender's turn (AND node):
+        //    Stage 1: Check MultiPV 5 candidates first and play the strongest unproven one immediately.
+        //    Stage 2: Once all MultiPV candidates are cleared, run the full 1-ply explore.
+        final isDefenderTurn = _controller.game.turn != _cyborgAttackingColor;
+        if (isDefenderTurn) {
+          final multiPvDef = await _cyborgPickMultiPvDefense(stepSeq);
+          if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+          if (multiPvDef != null) {
+            final historyBfens = _currentHistoryBfens();
+            if (historyBfens.contains(multiPvDef.childBfen)) {
+              setState(() {
+                _isCyborgBusy = false;
+                _cyborgWaitingBfen = bfen;
+                _cyborgStatus =
+                    'Top defense ${multiPvDef.san} repeats position — press Back to try another move';
+                _update();
+              });
+              return;
+            }
+
+            setState(() {
+              _cyborgStatus = 'Playing MultiPV defense: ${multiPvDef.san}...';
+            });
+            _controller.makeMoveWithNormalNotation(multiPvDef.san);
+            if (mounted) setState(_update);
+            await Future.delayed(const Duration(milliseconds: 50));
+            continue;
+          }
+
+          // All MultiPV candidates are cleared (or no engine MultiPV): run full 1-ply explore
+          await _cyborgExploreDefender1Ply(stepSeq);
+          if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+          await _backsolveBfen(bfen);
+          if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+          final updatedEval = graph.v[bfen]?.effectiveEval;
+          if (_isCyborgAttackerWinDtw(updatedEval)) {
+            continue; // Loop will immediately backtrack
+          }
+
+          // Pick top unproven defense
+          final topDefense = await _pickTopUnprovenDefense();
+          if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+          if (topDefense == null) {
+            // All replies appear proven; re-backsolve and loop
+            await _backsolveBfen(bfen);
+            if (_isCyborgAttackerWinDtw(graph.v[bfen]?.effectiveEval)) {
+              continue;
+            }
+            setState(() {
+              _isCyborgBusy = false;
+              _cyborgWaitingBfen = bfen;
+              _cyborgStatus = 'No unproven defenses left — press Back or inspect';
+              _update();
+            });
+            return;
+          }
+
+          final historyBfens = _currentHistoryBfens();
+          if (historyBfens.contains(topDefense.childBfen)) {
+            setState(() {
+              _isCyborgBusy = false;
+              _cyborgWaitingBfen = bfen;
+              _cyborgStatus =
+                  'Top defense ${topDefense.san} repeats position — press Back to try another move';
+              _update();
+            });
+            return;
+          }
+
+          setState(() {
+            _cyborgStatus = 'Playing top defense: ${topDefense.san}...';
+          });
+          _controller.makeMoveWithNormalNotation(topDefense.san);
+          if (mounted) setState(_update);
+          await Future.delayed(const Duration(milliseconds: 50));
+          continue;
+        }
+
+        // 4. Attacker's turn (OR node): engage engine as normal and wait for human move
+        final colorName = _cyborgAttackingColor == white ? 'White' : 'Black';
+        setState(() {
+          _isCyborgBusy = false;
+          _cyborgWaitingBfen = bfen;
+          _cyborgStatus = 'Your turn ($colorName) — make a move or run Mate Solver';
+          _update();
+        });
+        if (_isCyborgAttackerWinDtw(graph.v[bfen]?.effectiveEval)) {
+          Future.microtask(() => _wakeCyborgIfDtwFound(bfen));
+        }
+        return;
+      }
+    } catch (e, st) {
+      print('[cyborg] Error in Cyborg step: $e\n$st');
+      if (mounted && _isCyborgMode && stepSeq == _cyborgSeq) {
+        setState(() {
+          _isCyborgBusy = false;
+          _cyborgWaitingBfen = _controller.game.bfen;
+          _cyborgStatus = 'Paused due to error — press Back or Stop';
+        });
+      }
+    }
+  }
+
+  Future<({String san, String childBfen})?> _cyborgPickMultiPvDefense(int stepSeq) async {
+    if (!_engineAvailable) return null;
+    final rootBfen = _controller.game.bfen;
+    final rootFen = _controller.game.fen;
+
+    if (mounted) {
+      setState(() {
+        _cyborgStatus = 'Checking MultiPV defenses...';
+      });
+    }
+    _engineEvalPending = true;
+    _requestEngineEval();
+    await _waitForEngineStabilization();
+    if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return null;
+
+    final currentKey = EngineCache.canonicalKey(_variant, rootFen);
+    final multiPvMoves = _engineEvals
+        .where((e) =>
+            e.candidateMove != null &&
+            e.fen != null &&
+            EngineCache.canonicalKey(_variant, e.fen!) == currentKey)
+        .map((e) => _uciToSan(e.candidateMove))
+        .where((san) => san.isNotEmpty && san != '—')
+        .toList();
+
+    if (multiPvMoves.isEmpty) return null;
+
+    final tempGame = _controller.game.copy();
+    final candidates = <({String san, String childBfen})>[];
+    final seenSans = <String>{};
+    for (final san in multiPvMoves) {
+      if (!seenSans.add(san)) continue;
+      if (tempGame.move(san)) {
+        final childBfen = tempGame.bfen;
+        final isGameOver = tempGame.gameOver;
+        final termEval = tempGame.terminalEvaluation;
+        tempGame.undoMove();
+        graph.addLink(rootBfen, childBfen);
+        if (isGameOver && termEval != null && graph.v[childBfen]?.assigned == null) {
+          graph.assign(childBfen, termEval);
+          graph.v[childBfen]?.inDatabase = true;
+          await _backsolveBfen(childBfen);
+        }
+        candidates.add((san: san, childBfen: childBfen));
+      }
+    }
+
+    if (candidates.isEmpty) return null;
+
+    if (graph is CachedGraph) {
+      await (graph as CachedGraph).prefetchPositions(candidates.map((c) => c.childBfen));
+    }
+    if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return null;
+
+    for (final c in candidates) {
+      final eval = graph.v[c.childBfen]?.effectiveEval;
+      if (!_isCyborgAttackerWinDtw(eval)) {
+        return c;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _cyborgExploreDefender1Ply(int stepSeq) async {
+    final rootBfen = _controller.game.bfen;
+    final moves = _controller.game.generateMoves();
+    if (moves.isEmpty) return;
+
+    final moveSans = moves.map((m) => _controller.game.moveToSan(m)).toList();
+    final tempGame = _controller.game.copy();
+    final childBfens = <String>[];
+    for (final move in moves) {
+      tempGame.makeMove(move);
+      childBfens.add(tempGame.bfen);
+      tempGame.undoMove();
+    }
+
+    if (graph is CachedGraph) {
+      await (graph as CachedGraph).prefetchPositions([rootBfen, ...childBfens]);
+    }
+    if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return;
+
+    for (int i = 0; i < moves.length; i++) {
+      if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) break;
+
+      final move = moves[i];
+      final san = moveSans[i];
+      final childBfen = childBfens[i];
+
+      tempGame.makeMove(move);
+      final isGameOver = tempGame.gameOver;
+      final termEval = tempGame.terminalEvaluation;
+      tempGame.undoMove();
+
+      graph.addLink(rootBfen, childBfen);
+
+      if (isGameOver) {
+        if (termEval != null && graph.v[childBfen]?.assigned == null) {
+          graph.assign(childBfen, termEval);
+          graph.v[childBfen]?.inDatabase = true;
+          await _backsolveBfen(childBfen);
+        }
+        continue;
+      }
+
+      final existingAssigned = graph.v[childBfen]?.assigned;
+      final existingComputed = graph.v[childBfen]?.computed;
+      if (existingAssigned != null || existingComputed != null) {
+        continue;
+      }
+
+      if (!_engineAvailable) continue;
+
+      if (mounted) {
+        setState(() {
+          _cyborgStatus = 'Exploring defender replies (${i + 1}/${moves.length}): $san...';
+        });
+      }
+
+      _controller.makeMoveWithNormalNotation(san);
+      _engineEvalPending = true;
+      _requestEngineEval();
+      await _waitForEngineStabilization();
+
+      if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) {
+        if (_controller.game.bfen != rootBfen) {
+          _controller.undoMove();
+        }
+        return;
+      }
+
+      if (graph.v[childBfen]?.assigned == null && _engineEvals.isNotEmpty) {
+        final bestEval = _engineEvals.first;
+        final currentFen = _controller.game.fen;
+        final currentKey = EngineCache.canonicalKey(_variant, currentFen);
+        if (bestEval.fen != null &&
+            EngineCache.canonicalKey(_variant, bestEval.fen!) == currentKey) {
+          final posEval =
+              _engineEvalToPositionEval(bestEval, _controller.game.turn == white);
+          if (posEval != null) {
+            graph.assign(childBfen, posEval);
+            graph.v[childBfen]?.inDatabase = true;
+            await _backsolveBfen(childBfen);
+          }
+        }
+      }
+
+      _controller.undoMove();
+    }
+
+    if (_controller.game.bfen != rootBfen) {
+      _controller.undoMove();
+    }
+    if (mounted) {
+      setState(_update);
+    }
+  }
+
+  Future<({String san, String childBfen, PositionEval? eval})?> _pickTopUnprovenDefense() async {
+    final moves = _controller.game.generateMoves();
+    if (moves.isEmpty) return null;
+
+    final tempGame = _controller.game.copy();
+    final candidates = <({String san, String childBfen, PositionEval? eval})>[];
+    final childBfens = <String>[];
+    final moveSans = <String>[];
+
+    for (final move in moves) {
+      moveSans.add(_controller.game.moveToSan(move));
+      tempGame.makeMove(move);
+      childBfens.add(tempGame.bfen);
+      tempGame.undoMove();
+    }
+
+    if (graph is CachedGraph) {
+      await (graph as CachedGraph).prefetchPositions(childBfens);
+    }
+
+    for (int i = 0; i < moves.length; i++) {
+      final childBfen = childBfens[i];
+      final eval = graph.v[childBfen]?.effectiveEval;
+      if (_isCyborgAttackerWinDtw(eval)) continue;
+      candidates.add((san: moveSans[i], childBfen: childBfen, eval: eval));
+    }
+
+    if (candidates.isEmpty) return null;
+
+    final attackerIsWhite = _cyborgAttackingColor == white;
+    candidates.sort((a, b) {
+      final aScore = a.eval?.toLegacyScore() ?? 0.0;
+      final bScore = b.eval?.toLegacyScore() ?? 0.0;
+      // Defender wants the worst score for the attacker
+      return attackerIsWhite
+          ? aScore.compareTo(bScore)
+          : bScore.compareTo(aScore);
+    });
+
+    return candidates.first;
   }
 
   bool _isMoveIrreversible(Move m) {
@@ -3332,7 +4008,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _waitForEngineStabilization() async {
-    if ((!_isExploring && !_isMateSolving) || !mounted) return;
+    if ((!_isExploring && !_isMateSolving && !_isCyborgBusy) || !mounted) return;
     final currentFen = _controller.game.fen;
     final currentKey = EngineCache.canonicalKey(_variant, currentFen);
     if (!_engineEvalPending && _engineEvals.isNotEmpty) {
@@ -3351,7 +4027,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     await Future.delayed(const Duration(milliseconds: 150));
     final stopwatch = Stopwatch()..start();
-    while ((_isExploring || _isMateSolving) &&
+    while ((_isExploring || _isMateSolving || _isCyborgBusy) &&
         mounted &&
         (_engineEvalPending || _engineEvals.isEmpty)) {
       if (stopwatch.elapsedMilliseconds > 3000 && !widget.engineService.isSearching) {
@@ -3359,7 +4035,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       await Future.delayed(const Duration(milliseconds: 100));
     }
-    while ((_isExploring || _isMateSolving) && mounted) {
+    while ((_isExploring || _isMateSolving || _isCyborgBusy) && mounted) {
       if (_engineEvals.isNotEmpty) {
         final bestEval = _engineEvals.first;
         final bool isCurrentPos = bestEval.fen != null &&

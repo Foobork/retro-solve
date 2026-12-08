@@ -1,9 +1,11 @@
 # Design Document: On-Demand Graph Architecture & Out-of-Core Scaling
 
 **Author:** Antigravity & Pair Programmer  
-**Date:** September 17, 2026  
-**Status:** Proposed  
+**Date:** September 17, 2026 (Updated December 8, 2026)  
+**Status:** Implemented  
 **Scope:** `retro-solve` in-memory graph management, paging lifecycle, localized retrograde propagation, and out-of-core scaling.
+
+> **Status:** Implemented (`CachedGraph`, localized `solveBfen`, and `CsrGraphSolver` in `lib/graph/`).
 
 ---
 

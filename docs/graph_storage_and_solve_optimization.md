@@ -1,8 +1,8 @@
 # Design Document: Repertoire Graph Storage & Solving Optimization
 
 **Author:** Antigravity & Pair Programmer  
-**Date:** September 16, 2026  
-**Status:** Proposed  
+**Date:** September 16, 2026 (Updated December 8, 2026)  
+**Status:** Implemented  
 **Scope:** `retro-solve` persistence, memory graph management, and solving lifecycle
 
 ---
@@ -218,7 +218,9 @@ flowchart TD
 
 ---
 
-## 8. Implementation & Migration Roadmap
+## 8. Implementation & Migration Roadmap *(Completed)*
+
+> **Status:** All three phases below are implemented in production (`lib/persistence/database_service.dart`, `tool/migrate_databases.dart`, `lib/dataset_variant.dart`), and the schema has since been extended with `engine_cache` and support for 9 variants (including Minihouse).
 
 ### Phase 1: Orthogonal Startup Solving Option (Immediate)
 1. Add an application setting / configuration flag: `solveOnStartup` (default: `false`).

@@ -85,7 +85,7 @@ Replaces deprecated `df-pn` / `1@df-pn` with a heuristic-guided recursive best-f
   - Detects and unwinds fortresses without burning time on reversible retries; memoizes shuffle/depth cutoffs and path-independent `failed_bfens` in-session.
 - **Endgame Conversion:**
   - **Single-PV Mate Finder:** Switches to focused single-PV search when native FSF eval $\ge +1500\text{ cp}$.
-  - **Atomic Mop-Up Heuristic:** Guides $\le 14$-piece winning endgames (pawn pushes, heavy-piece approach) when in late endgames or active shuffling within 300 cp, preventing horizon thrashing (`max_depth` cap 200).
+  - **Atomic Mop-Up Heuristic (WIP):** Guides $\le 14$-piece winning endgames (pawn pushes, heavy-piece approach) when in late endgames or active shuffling within 300 cp, preventing horizon thrashing (`max_depth` cap 200). *Note: currently WIP, over-complicated, and still breaks down in some cases.*
 
 ### 4.2 Atomic Tablebase Integration
 - **Remote & Local DTW Probing:** [`AtomicAtbdProber`](file:///C:/vscode/retro-solve/tool/tablebase_server.py) probes `.atbd` DTW tablebases locally or on-demand via HTTP Range requests against `Foobork/atomic-chess-dtw-tablebases` on Hugging Face (generated via [`.github/workflows/build_atomic_tb.yml`](file:///C:/vscode/retro-solve/.github/workflows/build_atomic_tb.yml)).

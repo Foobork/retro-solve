@@ -1,0 +1,193 @@
+name: Sync Atomic Tablebases from Google Drive to Hugging Face
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch_size:
+        description: 'Number of .atbd files per commit batch (2 GB each; keep <= 8 for runner disk space)'
+        required: false
+        default: '6'
+      repo_id:
+        description: 'Target Hugging Face dataset repository'
+        required: false
+        default: 'Foobork/atomic-chess-dtw-tablebases'
+
+concurrency:
+  group: "sync-gdrive-to-hf"
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  sync:
+    name: Sync Google Drive -> Hugging Face
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Free Runner Disk Space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install rclone, jq, and huggingface_hub
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rclone jq curl
+          pip install --upgrade huggingface_hub hf_transfer
+
+      - name: Create rclone OAuth refresh helper
+        env:
+          CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+        run: |
+          cat <<'HELPER' > /tmp/refresh_rclone_token.sh
+          #!/usr/bin/env bash
+          set -euo pipefail
+          mkdir -p ~/.config/rclone
+          RESPONSE=$(curl -fsSL -X POST https://oauth2.googleapis.com/token \
+            -d "client_id=${CLIENT_ID}" \
+            -d "client_secret=${CLIENT_SECRET}" \
+            -d "refresh_token=${REFRESH_TOKEN}" \
+            -d "grant_type=refresh_token")
+          ACCESS_TOKEN=$(echo "$RESPONSE" | jq -r '.access_token')
+          if [ -z "$ACCESS_TOKEN" ] || [ "$ACCESS_TOKEN" = "null" ]; then
+            echo "Failed to obtain Google Drive access token:"
+            echo "$RESPONSE"
+            exit 1
+          fi
+          TOKEN_JSON=$(jq -c -n \
+            --arg at "$ACCESS_TOKEN" \
+            --arg rt "$REFRESH_TOKEN" \
+            '{access_token: $at, token_type: "Bearer", refresh_token: $rt, expiry: "2030-01-01T00:00:00Z"}')
+          cat <<EOF > ~/.config/rclone/rclone.conf
+          [gdrive]
+          type = drive
+          scope = drive
+          client_id = ${CLIENT_ID}
+          client_secret = ${CLIENT_SECRET}
+          token = ${TOKEN_JSON}
+          root_folder_id = ${FOLDER_ID}
+          EOF
+          HELPER
+          chmod +x /tmp/refresh_rclone_token.sh
+          /tmp/refresh_rclone_token.sh
+
+      - name: Sync missing .atbd files in batches
+        id: sync_batches
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_HUB_ENABLE_HF_TRANSFER: '1'
+          CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          BATCH_SIZE: ${{ github.event.inputs.batch_size }}
+          REPO_ID: ${{ github.event.inputs.repo_id }}
+        run: |
+          python3 - <<'PY'
+          import os, shutil, subprocess, time
+          from huggingface_hub import HfApi
+
+          t_start = time.time()
+          max_seconds = 5.0 * 3600  # Leave buffer before 6h runner timeout
+          repo_id = os.environ["REPO_ID"]
+          batch_size = max(1, int(os.environ.get("BATCH_SIZE", "6")))
+          api = HfApi(token=os.environ["HF_TOKEN"])
+
+          # List .atbd files on Google Drive
+          out = subprocess.check_output(
+              ["rclone", "lsf", "gdrive:", "--files-only", "--include", "*.atbd"],
+              text=True,
+          )
+          drive_files = sorted(set(line.strip() for line in out.splitlines() if line.strip().endswith(".atbd")))
+
+          # List files already on Hugging Face
+          hf_files = set(api.list_repo_files(repo_id=repo_id, repo_type="dataset"))
+          missing = [f for f in drive_files if f not in hf_files]
+
+          print(f"Google Drive .atbd files: {len(drive_files)}")
+          print(f"Already on Hugging Face:  {len(drive_files) - len(missing)}")
+          print(f"Missing to upload:        {len(missing)}")
+
+          if not missing:
+              print("All .atbd files are already synced to Hugging Face!")
+              raise SystemExit(0)
+
+          batch_dir = "/tmp/hf_batch"
+          os.makedirs(batch_dir, exist_ok=True)
+          needs_continue = False
+
+          for i in range(0, len(missing), batch_size):
+              if time.time() - t_start >= max_seconds:
+                  print("Approaching runner time limit; will chain next run.")
+                  needs_continue = True
+                  break
+
+              batch = missing[i : i + batch_size]
+              batch_num = (i // batch_size) + 1
+              total_batches = (len(missing) + batch_size - 1) // batch_size
+              print(f"\n=== Batch {batch_num}/{total_batches}: {batch} ===", flush=True)
+
+              # Refresh OAuth token before each batch
+              subprocess.run(["/tmp/refresh_rclone_token.sh"], check=True)
+
+              # Clear batch dir
+              for fn in os.listdir(batch_dir):
+                  os.remove(os.path.join(batch_dir, fn))
+
+              files_list = "/tmp/batch_files.txt"
+              with open(files_list, "w") as f:
+                  for name in batch:
+                      f.write(name + "\n")
+
+              t_dl = time.time()
+              subprocess.run(
+                  [
+                      "rclone", "copy", "gdrive:", batch_dir,
+                      "--files-from", files_list,
+                      "--transfers", str(min(6, len(batch))),
+                      "--stats", "30s",
+                      "--stats-one-line",
+                  ],
+                  check=True,
+              )
+              print(f"Downloaded {len(batch)} files in {time.time() - t_dl:.1f}s", flush=True)
+
+              t_ul = time.time()
+              commit_msg = f"Sync {len(batch)} Atomic DTW tablebases ({batch[0]} .. {batch[-1]})"
+              api.upload_folder(
+                  folder_path=batch_dir,
+                  repo_id=repo_id,
+                  repo_type="dataset",
+                  commit_message=commit_msg,
+              )
+              print(f"Uploaded batch {batch_num}/{total_batches} in {time.time() - t_ul:.1f}s", flush=True)
+
+              # Clean up temp files immediately
+              for fn in os.listdir(batch_dir):
+                  os.remove(os.path.join(batch_dir, fn))
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out_f:
+              out_f.write(f"needs_continue={'true' if needs_continue else 'false'}\n")
+          PY
+
+      - name: Chain next run if remaining files exist
+        if: steps.sync_batches.outputs.needs_continue == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "Triggering continuation run of sync_gdrive_to_hf.yml..."
+          gh workflow run sync_gdrive_to_hf.yml \
+            -f batch_size="${{ github.event.inputs.batch_size }}" \
+            -f repo_id="${{ github.event.inputs.repo_id }}"

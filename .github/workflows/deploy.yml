@@ -48,6 +48,7 @@ jobs:
           cp -f web/stockfish.wasm build/web/ 2>/dev/null || true
           cp -f web/stockfish.worker.js build/web/ 2>/dev/null || true
           cp -f web/*.nnue build/web/ 2>/dev/null || true
+          cp -f web/variants.ini build/web/ 2>/dev/null || true
 
       - name: Upload GitHub Pages artifact
         uses: actions/upload-pages-artifact@v3

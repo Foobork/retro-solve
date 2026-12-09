@@ -2146,7 +2146,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await _exploreRecursive(isRoot: true);
     } finally {
-      WakelockPlus.disable();
+      if (!_isCyborgMode) {
+        WakelockPlus.disable();
+      }
 
       while (_controller.game.bfen != rootBfen && _controller.game.history.isNotEmpty) {
         _controller.undoMove();
@@ -2291,7 +2293,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } finally {
       _analyzeStopwatch.stop();
-      WakelockPlus.disable();
+      if (!_isCyborgMode) {
+        WakelockPlus.disable();
+      }
 
       _controller.setGame(savedGame);
       await _ensureCurrentPositionLinked();
@@ -2345,7 +2349,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     try {
       await _exploreLegalMoves();
     } finally {
-      WakelockPlus.disable();
+      if (!_isCyborgMode) {
+        WakelockPlus.disable();
+      }
 
       while (_controller.game.bfen != rootBfen && _controller.game.history.isNotEmpty) {
         _controller.undoMove();
@@ -2610,6 +2616,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     setState(() {
       _isMateSolving = true;
+      _cyborgWaitingBfen = null;
       _mateSolverResult = null;
       _mateSolverTitle = startDesc;
       _mateSolverStatus = 'Starting search...';
@@ -2661,9 +2668,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     } finally {
       stopwatch.stop();
       final elapsed = stopwatch.elapsed;
-      WakelockPlus.disable();
+      if (!_isCyborgMode) {
+        WakelockPlus.disable();
+      }
 
-      while (_controller.game.bfen != rootBfen && _controller.game.history.isNotEmpty) {
+      while (_controller.game.history.length > rootHistoryLength && _controller.game.history.isNotEmpty) {
         _controller.undoMove();
       }
 
@@ -2706,9 +2715,17 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
       print('[mate-solver] Mate solver ended/stopped in ${_formatDuration(elapsed)}.');
     }
-    if (_isCyborgMode && mounted && proven) {
-      _cyborgWaitingBfen = null;
-      _runCyborgStep();
+    if (_isCyborgMode && mounted) {
+      if (proven) {
+        _cyborgWaitingBfen = null;
+        _runCyborgStep();
+      } else {
+        final colorName = _cyborgAttackingColor == white ? 'White' : 'Black';
+        setState(() {
+          _cyborgWaitingBfen = _controller.game.bfen;
+          _cyborgStatus = 'Your turn ($colorName) — make a move or run Mate Solver';
+        });
+      }
     }
     return proven;
   }
@@ -2760,10 +2777,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Widget _cyborgStatusBanner({double? width}) {
-    final busy = _isCyborgBusy;
+    final busy = _isCyborgBusy || _isMateSolving;
     final bgColor = busy ? Colors.deepPurple.shade50 : Colors.teal.shade50;
     final borderColor = busy ? Colors.deepPurple.shade300 : Colors.teal.shade400;
     final accentColor = busy ? Colors.deepPurple.shade700 : Colors.teal.shade800;
+    final displayStatus = _isMateSolving ? 'Proving mate...' : _cyborgStatus;
 
     return Container(
       key: const ValueKey('cyborg-status-banner'),
@@ -2792,7 +2810,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           Expanded(
             child: ExcludeSemantics(
               child: Text(
-                'Cyborg: $_cyborgStatus',
+                'Cyborg: $displayStatus',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
@@ -2814,13 +2832,13 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               child: const Text('Prove Mate', style: TextStyle(fontSize: 12)),
             ),
           TextButton(
-            onPressed: _stopCyborgMode,
+            onPressed: _isMateSolving ? _stopMateSolver : _stopCyborgMode,
             style: TextButton.styleFrom(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               minimumSize: Size.zero,
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             ),
-            child: const Text('Stop', style: TextStyle(fontSize: 12)),
+            child: Text(_isMateSolving ? 'Stop Mate' : 'Stop', style: const TextStyle(fontSize: 12)),
           ),
         ],
       ),
@@ -4182,7 +4200,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       }
     } finally {
       _analyzeStopwatch.stop();
-      WakelockPlus.disable();
+      if (!_isCyborgMode) {
+        WakelockPlus.disable();
+      }
       if (mounted) {
         setState(() {
           _isExploring = false;

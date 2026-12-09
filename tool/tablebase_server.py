@@ -469,6 +469,38 @@ class AtomicAtbdProber:
                 f.seek(32 + idx)
                 val = struct.unpack("b", f.read(1))[0]
                 return None if val == -128 else val
+            elif len(w_pieces) == 3 and len(b_pieces) == 0:
+                sorted_w = sorted(w_pieces, key=lambda x: (-ROLE_ORDER.get(x[1], 0), x[0]))
+                (s1, r1), (s2, r2), (s3, r3) = sorted_w
+                fname = f"K{ROLE_CHARS.get(r1)}{ROLE_CHARS.get(r2)}{ROLE_CHARS.get(r3)}vK.atbd"
+                f = self._get_file(fname)
+                if not f:
+                    return None
+                chunk = wk if board.turn == chess.WHITE else (64 + wk)
+                local = (bk << 18) | (s1 << 12) | (s2 << 6) | s3
+                idx = (chunk << 24) | local
+                f.seek(32 + idx)
+                val = struct.unpack("b", f.read(1))[0]
+                return None if val == -128 else val
+            elif len(b_pieces) == 3 and len(w_pieces) == 0:
+                sorted_b = sorted(b_pieces, key=lambda x: (-ROLE_ORDER.get(x[1], 0), x[0] ^ 56))
+                (s1, r1), (s2, r2), (s3, r3) = sorted_b
+                fname = f"K{ROLE_CHARS.get(r1)}{ROLE_CHARS.get(r2)}{ROLE_CHARS.get(r3)}vK.atbd"
+                f = self._get_file(fname)
+                if not f:
+                    return None
+                mir_turn = 1 if board.turn == chess.WHITE else 0
+                mir_wk = bk ^ 56
+                mir_bk = wk ^ 56
+                mir_s1 = s1 ^ 56
+                mir_s2 = s2 ^ 56
+                mir_s3 = s3 ^ 56
+                chunk = mir_wk if mir_turn == 0 else (64 + mir_wk)
+                local = (mir_bk << 18) | (mir_s1 << 12) | (mir_s2 << 6) | mir_s3
+                idx = (chunk << 24) | local
+                f.seek(32 + idx)
+                val = struct.unpack("b", f.read(1))[0]
+                return None if val == -128 else val
 
         return None
 

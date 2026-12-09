@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       table:
-        description: 'Table to solve (e.g. KRPvKP, KQPvKP, KRPvKQ), or "5P_2P_INITIAL", "5P_1P_WHITE", "5P_1P_BATCH1", "5P_1P_BATCH2", "5P_1P_BLACK", "ALL_5P_1P", "ALL_5P_QUEEN", "ALL_5P_0P", "ALL_4P"'
+        description: 'Table to solve (e.g. KPPvKP, KQQQvK), or "4V1_0P_BATCH1", "4V1_0P_BATCH2", "4V1_1P", "4V1_2P", "ALL_4V1_0P", "5P_2P_INITIAL", "ALL_5P_1P", "ALL_5P_QUEEN", "ALL_5P_0P", "ALL_4P"'
         required: true
         default: '5P_2P_INITIAL'
 
@@ -22,7 +22,17 @@ jobs:
       - id: set-matrix
         run: |
           INPUT="${{ github.event.inputs.table }}"
-          if [ "$INPUT" = "5P_2P_INITIAL" ] || [ "$INPUT" = "5P_2P_BATCH1" ]; then
+          if [ "$INPUT" = "4V1_0P_BATCH1" ]; then
+            echo 'matrix=["KQQQvK","KQQRvK","KQQBvK","KQQNvK","KQRRvK","KQRBvK","KQRNvK","KQBBvK","KQBNvK","KQNNvK"]' >> $GITHUB_OUTPUT
+          elif [ "$INPUT" = "4V1_0P_BATCH2" ]; then
+            echo 'matrix=["KRRRvK","KRRBvK","KRRNvK","KRBBvK","KRBNvK","KRNNvK","KBBBvK","KBBNvK","KBNNvK","KNNNvK"]' >> $GITHUB_OUTPUT
+          elif [ "$INPUT" = "ALL_4V1_0P" ]; then
+            echo 'matrix=["KQQQvK","KQQRvK","KQQBvK","KQQNvK","KQRRvK","KQRBvK","KQRNvK","KQBBvK","KQBNvK","KQNNvK","KRRRvK","KRRBvK","KRRNvK","KRBBvK","KRBNvK","KRNNvK","KBBBvK","KBBNvK","KBNNvK","KNNNvK"]' >> $GITHUB_OUTPUT
+          elif [ "$INPUT" = "4V1_1P" ]; then
+            echo 'matrix=["KQQPvK","KQRPvK","KQBPvK","KQNPvK","KRRPvK","KRBPvK","KRNPvK","KBBPvK","KBNPvK","KNNPvK"]' >> $GITHUB_OUTPUT
+          elif [ "$INPUT" = "4V1_2P" ]; then
+            echo 'matrix=["KQPPvK","KRPPvK","KBPPvK","KNPPvK"]' >> $GITHUB_OUTPUT
+          elif [ "$INPUT" = "5P_2P_INITIAL" ] || [ "$INPUT" = "5P_2P_BATCH1" ]; then
             echo 'matrix=["KRPvKP","KQPvKP"]' >> $GITHUB_OUTPUT
           elif [ "$INPUT" = "5P_1P_WHITE" ]; then
             echo 'matrix=["KQPvKQ","KQPvKR","KQPvKB","KQPvKN","KRPvKQ","KRPvKR","KRPvKB","KRPvKN","KBPvKQ","KBPvKR","KBPvKB","KBPvKN","KNPvKQ","KNPvKR","KNPvKB","KNPvKN"]' >> $GITHUB_OUTPUT

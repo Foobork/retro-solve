@@ -41,6 +41,7 @@ pub enum EndgameConfig {
     ThreeVsOne { role1: Role, role2: Role },
     TwoVsTwo { w_role: Role, b_role: Role },
     ThreeVsTwo { w_role1: Role, w_role2: Role, b_role: Role },
+    FourVsOne { w_role1: Role, w_role2: Role, w_role3: Role },
 }
 
 fn char_to_role(c: char) -> Option<Role> {
@@ -99,6 +100,20 @@ pub fn parse_config(name: &str) -> Option<EndgameConfig> {
         return Some(EndgameConfig::ThreeVsTwo { w_role1, w_role2, b_role });
     }
 
+    if left_pieces.len() == 3 && right_pieces.is_empty() {
+        let mut roles = [
+            char_to_role(left_pieces[0])?,
+            char_to_role(left_pieces[1])?,
+            char_to_role(left_pieces[2])?,
+        ];
+        roles.sort_by(|a, b| role_order(*b).cmp(&role_order(*a)));
+        return Some(EndgameConfig::FourVsOne {
+            w_role1: roles[0],
+            w_role2: roles[1],
+            w_role3: roles[2],
+        });
+    }
+
     None
 }
 
@@ -119,6 +134,16 @@ pub fn encode_three_vs_two(turn: Color, wk: Square, bk: Square, w1: Square, w2: 
         | ((w1 as usize) << 12)
         | ((w2 as usize) << 6)
         | (b1 as usize)
+}
+
+#[inline(always)]
+pub fn encode_four_vs_one(turn: Color, wk: Square, bk: Square, w1: Square, w2: Square, w3: Square) -> usize {
+    ((turn.is_black() as usize) << 30)
+        | ((wk as usize) << 24)
+        | ((bk as usize) << 18)
+        | ((w1 as usize) << 12)
+        | ((w2 as usize) << 6)
+        | (w3 as usize)
 }
 
 #[inline(always)]
@@ -219,6 +244,45 @@ pub fn canonical_5p_name(w_r1: Role, w_r2: Role, b_r: Role) -> String {
         (w_r2, w_r1)
     };
     format!("K{}{}vK{}", role_to_char(r1), role_to_char(r2), role_to_char(b_r))
+}
+
+pub fn canonical_4v1_name(w_r1: Role, w_r2: Role, w_r3: Role) -> String {
+    let mut roles = [w_r1, w_r2, w_r3];
+    roles.sort_by(|a, b| role_order(*b).cmp(&role_order(*a)));
+    format!(
+        "K{}{}{}vK",
+        role_to_char(roles[0]),
+        role_to_char(roles[1]),
+        role_to_char(roles[2])
+    )
+}
+
+pub fn get_4v1_parent_names(w_role1: Role, w_role2: Role, w_role3: Role) -> Vec<String> {
+    let promo_roles = [Role::Queen, Role::Rook, Role::Bishop, Role::Knight];
+    let mut names = Vec::new();
+    let mut push_unique = |s: String| {
+        if !names.contains(&s) {
+            names.push(s);
+        }
+    };
+
+    if w_role1 == Role::Pawn {
+        for &pr in &promo_roles {
+            push_unique(canonical_4v1_name(pr, w_role2, w_role3));
+        }
+    }
+    if w_role2 == Role::Pawn {
+        for &pr in &promo_roles {
+            push_unique(canonical_4v1_name(w_role1, pr, w_role3));
+        }
+    }
+    if w_role3 == Role::Pawn {
+        for &pr in &promo_roles {
+            push_unique(canonical_4v1_name(w_role1, w_role2, pr));
+        }
+    }
+
+    names
 }
 
 pub fn get_5p_parent_names(w_role1: Role, w_role2: Role, b_role: Role) -> Vec<String> {
@@ -377,6 +441,7 @@ pub fn solve_table(name: &str, max_hours: f64, checkpoint_dir: PathBuf, resume: 
     match config {
         EndgameConfig::ThreeVsOne { .. } | EndgameConfig::TwoVsTwo { .. } => solve_four_piece(name, config),
         EndgameConfig::ThreeVsTwo { w_role1, w_role2, b_role } => solve_three_vs_two(name, w_role1, w_role2, b_role, max_hours, checkpoint_dir, resume),
+        EndgameConfig::FourVsOne { w_role1, w_role2, w_role3 } => solve_four_vs_one(name, w_role1, w_role2, w_role3, max_hours, checkpoint_dir, resume),
     }
 }
 
@@ -1671,6 +1736,457 @@ pub fn solve_three_vs_two(
     remove_checkpoint(name, &checkpoint_dir);
 }
 
+#[inline(always)]
+fn store_4v1_symmetries(
+    dtw_atomic: &[AtomicI8],
+    chunk_id: usize,
+    bk_idx: usize,
+    w1_idx: usize,
+    w2_idx: usize,
+    w3_idx: usize,
+    eq12: bool,
+    eq23: bool,
+    val: i8,
+) {
+    let base = (chunk_id << 24) | (bk_idx << 18);
+    if eq12 && eq23 {
+        let perms = [
+            (w1_idx, w2_idx, w3_idx),
+            (w1_idx, w3_idx, w2_idx),
+            (w2_idx, w1_idx, w3_idx),
+            (w2_idx, w3_idx, w1_idx),
+            (w3_idx, w1_idx, w2_idx),
+            (w3_idx, w2_idx, w1_idx),
+        ];
+        for (a, b, c) in perms {
+            dtw_atomic[base | (a << 12) | (b << 6) | c].store(val, Ordering::Relaxed);
+        }
+    } else if eq12 {
+        dtw_atomic[base | (w1_idx << 12) | (w2_idx << 6) | w3_idx].store(val, Ordering::Relaxed);
+        dtw_atomic[base | (w2_idx << 12) | (w1_idx << 6) | w3_idx].store(val, Ordering::Relaxed);
+    } else if eq23 {
+        dtw_atomic[base | (w1_idx << 12) | (w2_idx << 6) | w3_idx].store(val, Ordering::Relaxed);
+        dtw_atomic[base | (w1_idx << 12) | (w3_idx << 6) | w2_idx].store(val, Ordering::Relaxed);
+    } else {
+        dtw_atomic[base | (w1_idx << 12) | (w2_idx << 6) | w3_idx].store(val, Ordering::Relaxed);
+    }
+}
+
+pub fn solve_four_vs_one(
+    name: &str,
+    w1_role: Role,
+    w2_role: Role,
+    w3_role: Role,
+    max_hours: f64,
+    checkpoint_dir: PathBuf,
+    resume: bool,
+) {
+    println!("==================================================");
+    println!("Generating Atomic DTW Tablebase for {} (5-piece 4v1)...", name);
+    let t0 = Instant::now();
+
+    let eq12 = w1_role == w2_role;
+    let eq23 = w2_role == w3_role;
+    let sym_multiplier: u32 = if eq12 && eq23 { 6 } else if eq12 || eq23 { 2 } else { 1 };
+
+    // Preload 5-piece 4v1 parent tables for pawn promotions (Q, R, B, N for White).
+    // Captures are impossible in Atomic 4v1 because Black has only a naked king and kings cannot capture.
+    let mut parent_5p_tables: HashMap<String, MmapTable> = HashMap::new();
+    for p_name in get_4v1_parent_names(w1_role, w2_role, w3_role) {
+        println!("Checking for 5-piece parent table: {}.atbd...", p_name);
+        if let Some(p_path) = find_table_path(&p_name) {
+            println!("  Memory-mapping parent table: {:?}", p_path);
+            if let Some(mmap) = MmapTable::open(&p_path) {
+                parent_5p_tables.insert(p_name, mmap);
+            }
+        } else {
+            eprintln!("  WARNING: parent {}.atbd not found on disk!", p_name);
+        }
+    }
+
+    let (iteration_start, mut total_wins, mut total_losses, total_valid_count, mut unresolved, dtw) =
+        if resume {
+            if let Some((iter, wins, losses, valid, unres, loaded_dtw)) =
+                load_checkpoint(name, &checkpoint_dir, TOTAL_STATES_5P)
+            {
+                (iter + 1, wins, losses, valid, unres, loaded_dtw)
+            } else {
+                (1, 0, 0, 0, Vec::new(), Vec::new())
+            }
+        } else {
+            (1, 0, 0, 0, Vec::new(), Vec::new())
+        };
+
+    let (dtw, total_valid_count) = if unresolved.is_empty() && iteration_start == 1 {
+        println!("Allocating 5-piece direct-indexed array (2.14 GB)...");
+        let dtw: Vec<i8> = vec![ILLEGAL; TOTAL_STATES_5P];
+        let dtw_atomic: &[AtomicI8] = unsafe {
+            std::slice::from_raw_parts(dtw.as_ptr() as *const AtomicI8, TOTAL_STATES_5P)
+        };
+
+        println!("Pass 1: Enumerating legal states and identifying immediate checkmates (128 chunks)...");
+        let t_pass1 = Instant::now();
+        let total_valid = AtomicU32::new(0);
+        let total_imm_wins = AtomicU32::new(0);
+        let total_term_losses = AtomicU32::new(0);
+        let done_chunks = AtomicUsize::new(0);
+
+        let chunk_unresolved_lists: Vec<Vec<u32>> = (0..NUM_CHUNKS_5P)
+            .into_par_iter()
+            .map(|chunk_id| {
+                let turn = if chunk_id < 64 { Color::White } else { Color::Black };
+                let wk_idx = chunk_id % 64;
+                let wk = Square::new(wk_idx as u32);
+
+                let mut chunk_valid = 0u32;
+                let mut chunk_wins = 0u32;
+                let mut chunk_losses = 0u32;
+                let mut chunk_unresolved = Vec::new();
+
+                for bk_idx in 0..64 {
+                    if wk_idx == bk_idx { continue; }
+                    let bk = Square::new(bk_idx as u32);
+
+                    for w1_idx in 0..64 {
+                        if w1_idx == wk_idx || w1_idx == bk_idx { continue; }
+                        let w1 = Square::new(w1_idx as u32);
+                        if w1_role == Role::Pawn && (w1.rank() == Rank::First || w1.rank() == Rank::Eighth) { continue; }
+
+                        for w2_idx in 0..64 {
+                            if w2_idx == wk_idx || w2_idx == bk_idx || w2_idx == w1_idx { continue; }
+                            if eq12 && w1_idx > w2_idx { continue; }
+                            let w2 = Square::new(w2_idx as u32);
+                            if w2_role == Role::Pawn && (w2.rank() == Rank::First || w2.rank() == Rank::Eighth) { continue; }
+
+                            for w3_idx in 0..64 {
+                                if w3_idx == wk_idx || w3_idx == bk_idx || w3_idx == w1_idx || w3_idx == w2_idx { continue; }
+                                if eq23 && w2_idx > w3_idx { continue; }
+                                let w3 = Square::new(w3_idx as u32);
+                                if w3_role == Role::Pawn && (w3.rank() == Rank::First || w3.rank() == Rank::Eighth) { continue; }
+
+                                let mut board = Board::empty();
+                                board.set_piece_at(wk, Piece { color: Color::White, role: Role::King });
+                                board.set_piece_at(bk, Piece { color: Color::Black, role: Role::King });
+                                board.set_piece_at(w1, Piece { color: Color::White, role: w1_role });
+                                board.set_piece_at(w2, Piece { color: Color::White, role: w2_role });
+                                board.set_piece_at(w3, Piece { color: Color::White, role: w3_role });
+
+                                let mut setup = Setup::empty();
+                                setup.board = board;
+                                setup.turn = turn;
+
+                                let pos = match Atomic::from_setup(setup, CastlingMode::Standard) {
+                                    Ok(p) => p,
+                                    Err(_) => continue,
+                                };
+
+                                let local_idx = (bk_idx << 18) | (w1_idx << 12) | (w2_idx << 6) | w3_idx;
+                                let global_idx = (chunk_id << 24) | local_idx;
+
+                                chunk_valid += sym_multiplier;
+
+                                if pos.is_game_over() {
+                                    if let Some(outcome) = pos.outcome() {
+                                        match outcome.winner() {
+                                            Some(winner) => {
+                                                if winner == turn {
+                                                    store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, 1);
+                                                    chunk_wins += sym_multiplier;
+                                                } else {
+                                                    store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, -1);
+                                                    chunk_losses += sym_multiplier;
+                                                }
+                                            }
+                                            None => {
+                                                store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, DRAW);
+                                            }
+                                        }
+                                    }
+                                    continue;
+                                }
+
+                                let mut has_imm_win = false;
+                                // Only White can deliver immediate checkmate in 4v1
+                                if turn == Color::White && wk.distance(bk) > 1 {
+                                    let legal_moves = pos.legal_moves();
+                                    for m in &legal_moves {
+                                        let to = m.to();
+                                        let df = (to.file() as i8 - bk.file() as i8).abs();
+                                        let dr = (to.rank() as i8 - bk.rank() as i8).abs();
+                                        let eff_role = m.promotion().unwrap_or(m.role());
+                                        let direct_check = match eff_role {
+                                            Role::Rook => to.rank() == bk.rank() || to.file() == bk.file(),
+                                            Role::Bishop => df == dr,
+                                            Role::Queen => to.rank() == bk.rank() || to.file() == bk.file() || df == dr,
+                                            Role::Knight => (df == 1 && dr == 2) || (df == 2 && dr == 1),
+                                            Role::Pawn => df == 1 && dr == 1,
+                                            Role::King => false,
+                                        };
+                                        let discovered_check = if let Some(from) = m.from() {
+                                            let fdf = (from.file() as i8 - bk.file() as i8).abs();
+                                            let fdr = (from.rank() as i8 - bk.rank() as i8).abs();
+                                            fdf == 0 || fdr == 0 || fdf == fdr
+                                        } else {
+                                            false
+                                        };
+                                        if direct_check || discovered_check {
+                                            let mut next = pos.clone();
+                                            next.play_unchecked(m);
+                                            if next.is_game_over() && next.outcome().unwrap().winner() == Some(Color::White) {
+                                                has_imm_win = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if has_imm_win {
+                                    store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, 1);
+                                    chunk_wins += sym_multiplier;
+                                } else {
+                                    store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, DRAW);
+                                    chunk_unresolved.push(global_idx as u32);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                total_valid.fetch_add(chunk_valid, Ordering::Relaxed);
+                total_imm_wins.fetch_add(chunk_wins, Ordering::Relaxed);
+                total_term_losses.fetch_add(chunk_losses, Ordering::Relaxed);
+
+                let done = done_chunks.fetch_add(1, Ordering::Relaxed) + 1;
+                if done % 16 == 0 || done == NUM_CHUNKS_5P {
+                    println!("  Pass 1 progress: {}/{} chunks completed in {:?}", done, NUM_CHUNKS_5P, t_pass1.elapsed());
+                    std::io::stdout().flush().unwrap();
+                }
+
+                chunk_unresolved
+            })
+            .collect();
+
+        unresolved = chunk_unresolved_lists.into_par_iter().flatten().collect();
+        total_wins = total_imm_wins.load(Ordering::Relaxed) as usize;
+        total_losses = total_term_losses.load(Ordering::Relaxed) as usize;
+        let valid_count = total_valid.load(Ordering::Relaxed);
+
+        println!(
+            "Pass 1 done in {:?}: {} valid states, {} immediate wins, {} terminal losses, {} unresolved ({}x sym).",
+            t_pass1.elapsed(),
+            valid_count,
+            total_wins,
+            total_losses,
+            unresolved.len(),
+            sym_multiplier
+        );
+        std::io::stdout().flush().unwrap();
+
+        (dtw, valid_count)
+    } else {
+        (dtw, total_valid_count)
+    };
+
+    let dtw_atomic: &[AtomicI8] = unsafe {
+        std::slice::from_raw_parts(dtw.as_ptr() as *const AtomicI8, TOTAL_STATES_5P)
+    };
+
+    println!("Pass 2: Retrograde propagation from iteration {}...", iteration_start);
+    let t_pass2 = Instant::now();
+    let mut max_dtw = 1u8;
+    let parent_5p_ref = &parent_5p_tables;
+
+    for iteration in iteration_start..=126 {
+        let t_iter = Instant::now();
+        let iter_wins = AtomicU32::new(0);
+        let iter_losses = AtomicU32::new(0);
+
+        unresolved.par_iter().for_each(|&global_idx_u32| {
+            let global_idx = global_idx_u32 as usize;
+            let chunk_id = global_idx >> 24;
+            let turn = if chunk_id < 64 { Color::White } else { Color::Black };
+            let wk_idx = chunk_id % 64;
+            let bk_idx = (global_idx >> 18) & 63;
+            let w1_idx = (global_idx >> 12) & 63;
+            let w2_idx = (global_idx >> 6) & 63;
+            let w3_idx = global_idx & 63;
+
+            let wk = Square::new(wk_idx as u32);
+            let bk = Square::new(bk_idx as u32);
+            let w1 = Square::new(w1_idx as u32);
+            let w2 = Square::new(w2_idx as u32);
+            let w3 = Square::new(w3_idx as u32);
+
+            let mut board = Board::empty();
+            board.set_piece_at(wk, Piece { color: Color::White, role: Role::King });
+            board.set_piece_at(bk, Piece { color: Color::Black, role: Role::King });
+            board.set_piece_at(w1, Piece { color: Color::White, role: w1_role });
+            board.set_piece_at(w2, Piece { color: Color::White, role: w2_role });
+            board.set_piece_at(w3, Piece { color: Color::White, role: w3_role });
+
+            let mut setup = Setup::empty();
+            setup.board = board;
+            setup.turn = turn;
+
+            let pos = match Atomic::from_setup(setup, CastlingMode::Standard) {
+                Ok(p) => p,
+                Err(_) => return,
+            };
+
+            let legal_moves = pos.legal_moves();
+            let mut min_win = 255u8;
+            let mut max_loss = 0u8;
+            let mut all_moves_lose = true;
+            let mut has_unresolved = false;
+
+            let opp_turn = !turn;
+
+            for m in &legal_moves {
+                let from = m.from().unwrap();
+                let to = m.to();
+
+                if let Some(promo_role) = m.promotion() {
+                    let mut pieces = [
+                        (if from == w1 { promo_role } else { w1_role }, if from == w1 { to } else { w1 }),
+                        (if from == w2 { promo_role } else { w2_role }, if from == w2 { to } else { w2 }),
+                        (if from == w3 { promo_role } else { w3_role }, if from == w3 { to } else { w3 }),
+                    ];
+                    pieces.sort_by(|a, b| role_order(b.0).cmp(&role_order(a.0)).then_with(|| a.1.cmp(&b.1)));
+                    let p_name = canonical_4v1_name(pieces[0].0, pieces[1].0, pieces[2].0);
+                    let child_val: i8 = if let Some(parent) = parent_5p_ref.get(&p_name) {
+                        let idx = encode_four_vs_one(Color::Black, wk, bk, pieces[0].1, pieces[1].1, pieces[2].1);
+                        parent.get(idx)
+                    } else {
+                        0
+                    };
+
+                    if child_val < 0 && child_val != ILLEGAL {
+                        let win_dist = if child_val == -1 { 1 } else { child_val.unsigned_abs() + 1 };
+                        if win_dist <= (iteration + 1) as u8 {
+                            min_win = min_win.min(win_dist);
+                        }
+                        all_moves_lose = false;
+                    } else if child_val > 0 {
+                        let loss_dist = (child_val as u8) + 1;
+                        max_loss = max_loss.max(loss_dist);
+                    } else {
+                        all_moves_lose = false;
+                    }
+                } else {
+                    let c_wk = if from == wk { to } else { wk };
+                    let c_bk = if from == bk { to } else { bk };
+                    let c_w1 = if from == w1 { to } else { w1 };
+                    let c_w2 = if from == w2 { to } else { w2 };
+                    let c_w3 = if from == w3 { to } else { w3 };
+
+                    let child_idx = encode_four_vs_one(opp_turn, c_wk, c_bk, c_w1, c_w2, c_w3);
+                    let child_val = dtw_atomic[child_idx].load(Ordering::Relaxed);
+
+                    if child_val < 0 && child_val != ILLEGAL {
+                        let win_dist = if child_val == -1 { 1 } else { child_val.unsigned_abs() + 1 };
+                        if win_dist <= (iteration + 1) as u8 {
+                            min_win = min_win.min(win_dist);
+                        }
+                        all_moves_lose = false;
+                    } else if child_val > 0 {
+                        let loss_dist = (child_val as u8) + 1;
+                        max_loss = max_loss.max(loss_dist);
+                    } else {
+                        all_moves_lose = false;
+                        has_unresolved = true;
+                    }
+                }
+            }
+
+            if min_win <= (iteration + 1) as u8 {
+                store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, min_win as i8);
+                iter_wins.fetch_add(sym_multiplier, Ordering::Relaxed);
+            } else if all_moves_lose && !has_unresolved && max_loss > 0 && max_loss <= 127 {
+                store_4v1_symmetries(dtw_atomic, chunk_id, bk_idx, w1_idx, w2_idx, w3_idx, eq12, eq23, -(max_loss as i8));
+                iter_losses.fetch_add(sym_multiplier, Ordering::Relaxed);
+            }
+        });
+
+        let new_w = iter_wins.load(Ordering::Relaxed) as usize;
+        let new_l = iter_losses.load(Ordering::Relaxed) as usize;
+        total_wins += new_w;
+        total_losses += new_l;
+
+        if new_w == 0 && new_l == 0 {
+            println!("Retrograde propagation converged in {} iterations!", iteration);
+            std::io::stdout().flush().unwrap();
+            remove_checkpoint(name, &checkpoint_dir);
+            break;
+        }
+
+        unresolved.retain(|&idx| dtw_atomic[idx as usize].load(Ordering::Relaxed) == DRAW);
+
+        println!(
+            "  Iteration {}: +{} wins, +{} losses ({} remaining) in {:?}",
+            iteration, new_w, new_l, unresolved.len(), t_iter.elapsed()
+        );
+        std::io::stdout().flush().unwrap();
+
+        if max_hours > 0.0 && t0.elapsed().as_secs_f64() >= max_hours * 3600.0 {
+            println!(
+                "Reached maximum runtime limit ({:.2} hours). Saving checkpoint at iteration {}...",
+                max_hours, iteration
+            );
+            save_checkpoint(
+                name,
+                iteration,
+                total_wins,
+                total_losses,
+                total_valid_count,
+                &unresolved,
+                dtw_atomic,
+                &checkpoint_dir,
+            );
+            println!("Checkpoint saved. Exiting with status 10 for workflow continuation.");
+            std::process::exit(10);
+        }
+    }
+
+    println!("Retrograde propagation completed in {:?}", t_pass2.elapsed());
+
+    let mut draw_count = 0usize;
+    for idx in 0..TOTAL_STATES_5P {
+        let v = dtw_atomic[idx].load(Ordering::Relaxed);
+        if v == DRAW {
+            draw_count += 1;
+        } else if v > 0 && (v as u8) > max_dtw {
+            max_dtw = v as u8;
+        }
+    }
+
+    let elapsed = t0.elapsed();
+    println!("--------------------------------------------------");
+    println!("Finished {} in {:?}", name, elapsed);
+    println!("  Wins:   {} ({:.1}%)", total_wins, (total_wins as f64 / total_valid_count as f64) * 100.0);
+    println!("  Losses: {} ({:.1}%)", total_losses, (total_losses as f64 / total_valid_count as f64) * 100.0);
+    println!("  Draws:  {} ({:.1}%)", draw_count, (draw_count as f64 / total_valid_count as f64) * 100.0);
+    println!("  Max DTW: {} plies ({} full moves)", max_dtw, (max_dtw + 1) / 2);
+
+    let out_dir = get_out_dir();
+    fs::create_dir_all(&out_dir).expect("create output directory");
+    let out_path = out_dir.join(format!("{}.atbd", name));
+    let mut file = File::create(&out_path).expect("create .atbd file");
+
+    let mut header = [0u8; 32];
+    header[0..4].copy_from_slice(b"ATBD");
+    header[4] = 1; // version
+    header[5] = 5; // 5-piece marker
+
+    file.write_all(&header).expect("write header");
+    let byte_slice: &[u8] = unsafe {
+        std::slice::from_raw_parts(dtw.as_ptr() as *const u8, dtw.len())
+    };
+    file.write_all(byte_slice).expect("write dtw bytes");
+    println!("Saved {} ({} bytes)", out_path.display(), header.len() + dtw.len());
+
+    remove_checkpoint(name, &checkpoint_dir);
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() >= 3 && args[1] == "--parent-table" {
@@ -1679,6 +2195,13 @@ fn main() {
             match config {
                 EndgameConfig::ThreeVsTwo { w_role1, w_role2, b_role } => {
                     let parents = get_5p_parent_names(w_role1, w_role2, b_role);
+                    if !parents.is_empty() {
+                        println!("{}", parents.join(" "));
+                        return;
+                    }
+                }
+                EndgameConfig::FourVsOne { w_role1, w_role2, w_role3 } => {
+                    let parents = get_4v1_parent_names(w_role1, w_role2, w_role3);
                     if !parents.is_empty() {
                         println!("{}", parents.join(" "));
                         return;

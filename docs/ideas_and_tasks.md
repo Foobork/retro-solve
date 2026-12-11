@@ -34,7 +34,7 @@
 
 ## 3. Fairy-Stockfish (FSF) & NNUE
 
-- [ ] **In-Engine Atomic `.atbd` Probing (Custom FSF Fork):** Just like `fairySF_egtb_avx2.exe` probes Antichess `.an0` DTW tables inside alpha-beta search, add `.atbd` (or Syzygy `.atbw`/`.atbz` + `.atbd` root/interior) probing directly into FSF's Atomic search so the engine sees exact 5-piece DTW wins *inside* its tree (huge boost for 6–10 piece conversions!).
+- [x] **In-Engine Atomic `.atbd` Probing (Custom FSF Fork):** Added `atomic_tb::AtomicAtbdReader` to `scratch/fsf-egtb` (`fairySF_egtb_avx2.exe`) with lazy mmap across all 142 3-/4-/5-piece (3v2 + 4v1) `.atbd` tables and wired `SyzygyPath` in `FairyStockfishService`. *(Still TODO: build Linux binary in CI for `solve_atomic.yml`.)*
 - [ ] **Mop-Up / Overwhelming Endgame Eval Gradient:** Fix FSF's flat eval plateau in overwhelming Atomic positions (+1500 to +3000cp where every move looks equally winning):
   - Reward king proximity / cornering the enemy king / pawn advancement / reducing enemy mobility when material advantage is decisive.
   - Penalize shuffling / high halfmove clock in winning Atomic endgames so FSF naturally finds a decreasing gradient to mate.
@@ -60,7 +60,7 @@
 
 ## 5. Tablebases, Infrastructure & Other Variants
 
-- [ ] **Finish & Verify Hugging Face Sync (`sync_gdrive_to_hf.yml`):** Confirm all **143 `.atbd` files** (~221 GiB: 33 3-/4-piece + 75 5-piece 3v2 + 35 5-piece 4v1) are live on `Foobork/atomic-chess-dtw-tablebases` and update the dataset `README.md` with full coverage tables and max-DTW stats.
+- [x] **Finish & Verify Hugging Face Sync (`sync_gdrive_to_hf.yml`):** Confirmed all **142 `.atbd` files** (~221 GiB: 2 3-piece + 30 4-piece + 75 5-piece 3v2 + 35 5-piece 4v1) are live on `Foobork/atomic-chess-dtw-tablebases`. *(Still TODO: update the HF dataset `README.md` with full coverage tables and max-DTW stats.)*
 - [ ] **Spot-Check New 4v1 & 2-/3-Pawn `.atbd` Tables:** Run `tool/verify_atomic_tb.py` (sampling against Syzygy `.atbw`/`.atbz`) on the newly built `KPPvKP`, `KBPvKP`, `KNPvKP`, `KPPvKX`, and `KPPPvK` / `4v1` tables to confirm 100% agreement on WDL.
 - [ ] **Update `docs/atomic_chess_solving_architecture.md`:** Document that all 110 five-piece `.atbd` tables (3v2 + 4v1) are complete and synced to HF, and record the new `sync_gdrive_to_hf.yml` pipeline.
 - [ ] **Local Disk Cleanup:** Optionally delete local 5-piece `.atbd` files from `data/tablebases/atomic/` once `tablebase_server.py` supports remote HF Range probing (reclaiming ~34 GB locally while keeping 3-/4-piece `.atbd` local).

@@ -3142,11 +3142,29 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_isCyborgMode || !mounted || stepSeq != _cyborgSeq) return null;
 
     final currentKey = EngineCache.canonicalKey(_variant, rootFen);
-    final multiPvMoves = _engineEvals
+    final currentEvals = _engineEvals
         .where((e) =>
-            e.candidateMove != null &&
             e.fen != null &&
-            EngineCache.canonicalKey(_variant, e.fen!) == currentKey)
+            EngineCache.canonicalKey(_variant, e.fen!) == currentKey &&
+            (e.candidateMove == null ||
+                EngineCache.isMoveColorConsistentWithFen(rootFen, e.candidateMove!)))
+        .toList();
+
+    // Persist the engine evaluation for rootBfen (auto-assign is paused while _isCyborgBusy)
+    if (currentEvals.isNotEmpty) {
+      final bestEval = currentEvals.first;
+      final existingAssigned = graph.v[rootBfen]?.assigned;
+      final posEval = _engineEvalToPositionEval(bestEval, _controller.game.turn == white);
+      final canAssign = existingAssigned == null ||
+          (posEval?.dtw != null && existingAssigned.dtw == null);
+      if (posEval != null && canAssign) {
+        graph.assign(rootBfen, posEval);
+        graph.v[rootBfen]?.inDatabase = true;
+      }
+    }
+
+    final multiPvMoves = currentEvals
+        .where((e) => e.candidateMove != null)
         .map((e) => _uciToSan(e.candidateMove))
         .where((san) => san.isNotEmpty && san != '—')
         .toList();
@@ -3395,12 +3413,13 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
 
     // 3. Transposition check in graph:
+    // Only treat a transposition as proven if it already has an exact DTW (do not stop at +Mate without DTW).
     final existingEval = graph.v[bfen]?.effectiveEval;
     if (existingEval != null) {
       final isAttackerWin = attackingColor == white
           ? existingEval.result == GameResult.whiteWins
           : existingEval.result == GameResult.blackWins;
-      if (isAttackerWin) {
+      if (isAttackerWin && existingEval.dtw != null) {
         return (proven: true, reason: 'transposition_win');
       }
       if (existingEval.result == GameResult.draw ||
@@ -3436,6 +3455,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (isAttackerMate) {
           final posEval = _engineEvalToPositionEval(bestEval, isWhiteToMove);
           if (posEval != null &&
+              posEval.dtw != null &&
               (attackingColor == white
                   ? posEval.result == GameResult.whiteWins
                   : posEval.result == GameResult.blackWins)) {
@@ -3456,6 +3476,13 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           print('[mate-solver] Defender has forced mate at $bfen (mate ${bestEval.mate})');
           onLeafFailure('Defender forced mate (M${bestEval.mate!.abs()}) at ply $ply');
           return (proven: false, reason: 'defender_mate');
+        }
+      } else if (graph.v[bfen]?.assigned == null) {
+        // Persist heuristic FSF eval so failed/stopped mate proofs don't leave expanded nodes without an eval
+        final posEval = _engineEvalToPositionEval(bestEval, isWhiteToMove);
+        if (posEval != null) {
+          graph.assign(bfen, posEval);
+          graph.v[bfen]?.inDatabase = true;
         }
       }
     }
@@ -4032,7 +4059,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     if (!_engineEvalPending && _engineEvals.isNotEmpty) {
       final bestEval = _engineEvals.first;
       final bool hasReachedTarget = bestEval.mate != null ||
-          bestEval.isPseudoMate ||
+          (!_isMateSolving && bestEval.isPseudoMate) ||
           (bestEval.depth != null &&
               bestEval.depth! >= 16);
       if (bestEval.fen != null &&
@@ -4045,14 +4072,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
     await Future.delayed(const Duration(milliseconds: 150));
     final stopwatch = Stopwatch()..start();
-    while ((_isExploring || _isMateSolving || _isCyborgBusy) &&
-        mounted &&
-        (_engineEvalPending || _engineEvals.isEmpty)) {
-      if (stopwatch.elapsedMilliseconds > 3000 && !widget.engineService.isSearching) {
-        break;
-      }
-      await Future.delayed(const Duration(milliseconds: 100));
-    }
     while ((_isExploring || _isMateSolving || _isCyborgBusy) && mounted) {
       if (_engineEvals.isNotEmpty) {
         final bestEval = _engineEvals.first;
@@ -4062,13 +4081,16 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             (bestEval.candidateMove == null ||
                 EngineCache.isMoveColorConsistentWithFen(_controller.game.fen, bestEval.candidateMove!));
         final bool hasReachedTarget = bestEval.mate != null ||
-            bestEval.isPseudoMate ||
+            (!_isMateSolving && bestEval.isPseudoMate) ||
             (bestEval.depth != null &&
                 bestEval.depth! >= 16);
         if (isCurrentPos &&
             (hasReachedTarget || !widget.engineService.isSearching)) {
           break;
         }
+      }
+      if (stopwatch.elapsedMilliseconds > 3000 && !widget.engineService.isSearching) {
+        break;
       }
       if (stopwatch.elapsedMilliseconds > 30000) {
         break;

@@ -90,6 +90,7 @@ class FairyStockfishService implements EngineService {
 
   final List<EngineEvaluation> _currentEvals = [];
   String _activeFen = "";
+  String _latestRequestedFen = "";
 
   Future<void> _evalQueue = Future<void>.value();
   bool _isStarted = false;
@@ -103,6 +104,8 @@ class FairyStockfishService implements EngineService {
 
   /// True while Fairy-Stockfish is actively computing a search.
   bool _isSearching = false;
+  bool _hasQueuedSearch = false;
+  int _inFlightSearches = 0;
 
   /// Holds tablebase evaluations when tablebase has proven +Mate but lacks DTW,
   /// used as fallback if Stockfish search does not find an exact mate.
@@ -195,6 +198,9 @@ class FairyStockfishService implements EngineService {
           }
         }
       } else if (line.startsWith('bestmove')) {
+        if (_inFlightSearches > 0) {
+          _inFlightSearches--;
+        }
         if (_isSearching &&
             !_waitingForReadyOk &&
             _activeFen.isNotEmpty) {
@@ -220,7 +226,7 @@ class FairyStockfishService implements EngineService {
         }
         _isSearching = false;
         _activeTbFallback = null;
-        if (!_waitingForReadyOk && _currentEvals.isNotEmpty) {
+        if (!_waitingForReadyOk) {
           _evaluationController.add(List.from(_currentEvals));
         }
       }
@@ -304,6 +310,13 @@ class FairyStockfishService implements EngineService {
           _writeLine('setoption name SyzygyProbeLimit value 4');
           print('[engine] Using SyzygyPath: $antichessTbDir');
         }
+      } else if (_variant == DatasetVariant.atomic) {
+        final atomicTbPath = _resolveAtomicTbPath();
+        if (atomicTbPath != null) {
+          _writeLine('setoption name SyzygyPath value $atomicTbPath');
+          _writeLine('setoption name SyzygyProbeLimit value 5');
+          print('[engine] Using Atomic SyzygyPath: $atomicTbPath');
+        }
       }
       await _sendAndWaitFor('isready', 'readyok');
       _isStarted = true;
@@ -329,7 +342,16 @@ class FairyStockfishService implements EngineService {
 
   @override
   Future<void> startSearch(String fen) async {
-    _evalQueue = _evalQueue.then((_) => _startSearchImpl(fen)).catchError((e) {
+    _latestRequestedFen = fen;
+    _hasQueuedSearch = true;
+    _evalQueue = _evalQueue.then((_) async {
+      if (_latestRequestedFen != fen) {
+        return;
+      }
+      _hasQueuedSearch = false;
+      await _startSearchImpl(fen);
+    }).catchError((e) {
+      _hasQueuedSearch = false;
       print('[engine] Search error in queue: $e');
     });
   }
@@ -397,6 +419,7 @@ class FairyStockfishService implements EngineService {
     });
 
     _isSearching = true;
+    _inFlightSearches++;
     _writeLine('go depth $depth');
     
     await completer.future;
@@ -468,6 +491,8 @@ class FairyStockfishService implements EngineService {
     _currentEvals.clear();
     _isSearching = false;
     _waitingForReadyOk = false;
+    _hasQueuedSearch = false;
+    _inFlightSearches = 0;
     _activeTbFallback = null;
   }
 
@@ -541,6 +566,37 @@ class FairyStockfishService implements EngineService {
       if (Directory(candidate).existsSync()) return candidate;
     }
     return null;
+  }
+
+  String? _resolveAtomicTbPath() {
+    final dirs = <String>[];
+    final seen = <String>{};
+    void addIfExists(String path) {
+      final norm = path.toLowerCase();
+      if (!seen.contains(norm) && Directory(path).existsSync()) {
+        seen.add(norm);
+        dirs.add(path);
+      }
+    }
+
+    final cwd = Directory.current.path;
+    addIfExists('$cwd\\data\\tablebases\\atomic');
+
+    var probe = Directory(cwd);
+    for (var i = 0; i < 6; i++) {
+      addIfExists('${probe.path}\\data\\tablebases\\atomic');
+      final parent = probe.parent;
+      if (parent.path == probe.path) break;
+      probe = parent;
+    }
+
+    final exeDir = File(Platform.resolvedExecutable).parent.path;
+    addIfExists('$exeDir\\data\\tablebases\\atomic');
+    addIfExists(r'G:\My Drive\Chess\tablebases\atomic');
+
+    if (dirs.isEmpty) return null;
+    final sep = Platform.isWindows ? ';' : ':';
+    return dirs.join(sep);
   }
 
   String? _resolveEvalFilePath() {
@@ -634,9 +690,40 @@ class FairyStockfishService implements EngineService {
     return parts.isEmpty ? path : parts.last;
   }
 
-  Future<void> _restart() async {
+  Future<void> _stopAndSync({Duration? timeout}) async {
+    final effectiveTimeout = timeout ?? const Duration(seconds: 15);
+    _waitingForReadyOk = true;
+    _isSearching = false;
+    try {
+      // Wait for any in-flight `go` search to actually emit its `bestmove`
+      // before sending `position`/`go` for the next search; `isready` alone
+      // can return `readyok` before the previous search finishes stopping.
+      if (_inFlightSearches > 0) {
+        final bestmoveDone = _stdoutLines.stream
+            .where((line) => line.startsWith('bestmove'))
+            .take(_inFlightSearches)
+            .drain<void>()
+            .timeout(effectiveTimeout);
+        _writeLine('stop');
+        await bestmoveDone;
+      }
+      final readyFuture = _stdoutLines.stream
+          .firstWhere((line) => line.trim() == 'readyok')
+          .timeout(effectiveTimeout);
+      _writeLine('isready');
+      await readyFuture;
+    } finally {
+      _waitingForReadyOk = false;
+    }
+  }
+
+  Future<void> _restart({String? resumeFen}) async {
+    final fenToResume = resumeFen ?? _activeFen;
     await dispose();
     await start();
+    if (fenToResume.isNotEmpty && _isStarted) {
+      startSearch(fenToResume);
+    }
   }
 
   Future<void> _startSearchImpl(String fen) async {
@@ -653,12 +740,8 @@ class FairyStockfishService implements EngineService {
     final cached = cache.get(_variant, fen, minDepth: 16);
     if (cached != null && cached.isNotEmpty && (cached.first.dtw != null || cached.first.mate != null || cached.first.depth == 100)) {
       if (_isStarted && _process != null && _isSearching) {
-        _waitingForReadyOk = true;
-        _isSearching = false;
         try {
-          _writeLine('stop');
-          _writeLine('isready');
-          await _waitForLine('readyok');
+          await _stopAndSync();
         } catch (_) {}
       }
       _activeFen = fen;
@@ -674,12 +757,8 @@ class FairyStockfishService implements EngineService {
       if (tbEvals != null && tbEvals.isNotEmpty) {
         if (tbEvals.first.dtw != null || !tbEvals.first.isPseudoMate) {
           if (_isStarted && _process != null && _isSearching) {
-            _waitingForReadyOk = true;
-            _isSearching = false;
             try {
-              _writeLine('stop');
-              _writeLine('isready');
-              await _waitForLine('readyok');
+              await _stopAndSync();
             } catch (_) {}
           }
           _activeFen = fen;
@@ -702,12 +781,8 @@ class FairyStockfishService implements EngineService {
           (best.depth != null && best.depth! >= 16);
       if (hasReachedFullDepth) {
         if (_isStarted && _process != null && _isSearching) {
-          _waitingForReadyOk = true;
-          _isSearching = false;
           try {
-            _writeLine('stop');
-            _writeLine('isready');
-            await _waitForLine('readyok');
+            await _stopAndSync();
           } catch (_) {}
         }
         _activeFen = fen;
@@ -744,17 +819,14 @@ class FairyStockfishService implements EngineService {
     }
 
     try {
-      _waitingForReadyOk = true;
-      _isSearching = false;
-      _writeLine('stop');
-      _writeLine('isready');
-      await _waitForLine('readyok');
+      await _stopAndSync();
 
       final bool isSamePosition = _activeFen.isNotEmpty &&
           EngineCache.canonicalKey(_variant, _activeFen) ==
               EngineCache.canonicalKey(_variant, fen);
       _activeFen = fen;
       _activeTbFallback = activeTbFallback;
+      _isSearching = true;
       if (!isSamePosition &&
           (activeTbFallback == null || activeTbFallback.isEmpty) &&
           (cached == null || cached.isEmpty) &&
@@ -762,13 +834,13 @@ class FairyStockfishService implements EngineService {
         _currentEvals.clear();
         _evaluationController.add([]);
       }
-      _isSearching = true;
       _writeLine('setoption name MultiPV value 5');
       _writeLine('position fen $fen');
+      _inFlightSearches++;
       _writeLine('go depth ${EngineService.defaultSearchDepth}');
     } catch (e) {
       print('[engine] Search start failed: $e');
-      await _restart();
+      await _restart(resumeFen: fen);
     }
   }
 
@@ -777,5 +849,5 @@ class FairyStockfishService implements EngineService {
   bool get isEngineAvailable => _isStarted && _process != null;
 
   @override
-  bool get isSearching => _isSearching;
+  bool get isSearching => _isSearching || _waitingForReadyOk || _hasQueuedSearch;
 }

@@ -548,5 +548,57 @@ void main() {
       expect(state.controller.game.bfen, equals(rootBfen));
       expect(graph.v[rootBfen]?.effectiveEval?.result, equals(GameResult.whiteWins));
     });
+
+    testWidgets('Does not stop at +Mate without DTW; continues until exact DTW is found',
+        (WidgetTester tester) async {
+      // White to move: 1. Ra8# is checkmate, or FSF reports mate in 1.
+      const testFen = '6k1/5ppp/8/8/8/8/8/R5K1 w - - 0 1';
+      final chess = Chess();
+      chess.load(testFen);
+      final rootBfen = chess.bfen;
+
+      final engineService = _MockMateEngineService(
+        responses: {
+          testFen: const [
+            EngineEvaluation(
+              candidateMove: 'a1a8',
+              mate: 1,
+              depth: 16,
+              fen: testFen,
+            ),
+          ],
+        },
+      );
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: engineService,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      state.controller.load(testFen);
+      await tester.pumpAndSettle();
+
+      // Pre-assign +Mate WITHOUT DTW (pseudo-mate from tablebase/older DB entry)
+      graph.assign(rootBfen, const PositionEval(result: GameResult.whiteWins));
+      expect(graph.v[rootBfen]?.effectiveEval?.dtw, isNull);
+
+      final solverFuture = state.startMateSolver(maxDepth: 6);
+      int pumps = 0;
+      while (state.isMateSolving && pumps < 40) {
+        await tester.pump(const Duration(milliseconds: 50));
+        pumps++;
+      }
+
+      final proven = await solverFuture;
+      await tester.pumpAndSettle();
+
+      expect(proven, isTrue);
+      expect(graph.v[rootBfen]?.effectiveEval?.result, equals(GameResult.whiteWins));
+      expect(graph.v[rootBfen]?.effectiveEval?.dtw, isNotNull);
+    });
   });
 }

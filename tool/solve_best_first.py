@@ -181,6 +181,10 @@ class UnattendedBestFirstSolver:
         }
         if self.nnue_path and os.path.exists(self.nnue_path):
             opts["EvalFile"] = os.path.abspath(self.nnue_path)
+        if self.tb_dir and os.path.isdir(self.tb_dir) and "SyzygyPath" in self.engine.options:
+            opts["SyzygyPath"] = os.path.abspath(self.tb_dir)
+            if "SyzygyProbeLimit" in self.engine.options:
+                opts["SyzygyProbeLimit"] = 5
         self.engine.configure(opts)
         logger.info(
             "Initialized Fairy-Stockfish (%s) with options: %s",

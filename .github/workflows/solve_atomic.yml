@@ -156,8 +156,9 @@ jobs:
 
       - name: Download Fairy-Stockfish & Atomic NNUE
         run: |
-          curl -fsSL -o fairy-stockfish https://github.com/fairy-stockfish/Fairy-Stockfish/releases/download/fairy_sf_14/fairy-stockfish_x86-64-modern
+          curl -fsSL -o fairy-stockfish https://github.com/Foobork/fairy-stockfish-egtb/releases/download/latest/fairySF_egtb_linux_x86-64-v3
           chmod +x fairy-stockfish
+          printf "uci\nquit\n" | ./fairy-stockfish | head -n 3
           if [ ! -f atomic-2cf13ff256cc.nnue ]; then
             curl -fsSL -o atomic-2cf13ff256cc.nnue https://github.com/fairy-stockfish/nnue-nets/releases/download/atomic-2cf13ff256cc/atomic-2cf13ff256cc.nnue || \
             curl -fsSL -o atomic-2cf13ff256cc.nnue "${HF_TB_BASE_URL}/atomic-2cf13ff256cc.nnue" || true

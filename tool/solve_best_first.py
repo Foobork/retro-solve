@@ -1178,12 +1178,30 @@ class UnattendedBestFirstSolver:
 
                 mopup_min_cp = min(2000, max(500, native_att_cp - 300))
                 mopup_cache: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
+                # Favor decisively winning multi-piece Atomic explosions (2-for-1, 3-for-1, etc.)
+                # over quiet queen shuffles to slash piece count and defender branching factor.
+                multi_explosion_cache: Dict[str, Tuple[int, int]] = {}
+                before_enemy_cnt = board.occupied_co[not attacking_color].bit_count()
+                before_own_cnt = board.occupied_co[attacking_color].bit_count()
+                for uci_k, item in cand_map.items():
+                    if 700 <= item[4] < 50000:
+                        mv = chess.Move.from_uci(uci_k)
+                        if board.is_capture(mv):
+                            board.push(mv)
+                            enemy_lost = before_enemy_cnt - board.occupied_co[not attacking_color].bit_count()
+                            own_lost = before_own_cnt - board.occupied_co[attacking_color].bit_count()
+                            board.pop()
+                            if enemy_lost >= 2 and enemy_lost > own_lost:
+                                multi_explosion_cache[uci_k] = (enemy_lost - own_lost, enemy_lost)
+
                 if is_crushing:
                     for uci_k, item in cand_map.items():
                         if mopup_min_cp <= item[4] < 50000:
                             mv = chess.Move.from_uci(uci_k)
                             moved_piece = board.piece_type_at(mv.from_square)
                             is_cap = 1 if board.is_capture(mv) else 0
+                            if is_cap and uci_k in multi_explosion_cache:
+                                is_cap = 1 + multi_explosion_cache[uci_k][0]
                             is_pawn = 1 if moved_piece == chess.PAWN else 0
                             heavy_approach = 0
                             if moved_piece in (chess.QUEEN, chess.ROOK) and def_k_sq is not None:
@@ -1231,6 +1249,9 @@ class UnattendedBestFirstSolver:
                     if is_crushing and uci_k in mopup_cache:
                         is_cap, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, sep_kings, neg_replies = mopup_cache[uci_k]
                         return (1, is_cap, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, sep_kings, neg_replies, sk, 1 if is_irrev else 0)
+                    if uci_k in multi_explosion_cache:
+                        net_gain, enemy_lost = multi_explosion_cache[uci_k]
+                        return (1, 1 + net_gain, enemy_lost, 0, 0, 0, 0, 0, sk, 1)
                     if prioritize_irrev and is_irrev and sk >= self.min_win_cp:
                         return (1, 0, 0, 1, 0, 0, 0, 0, sk, 1)
                     return (0, 0, 0, 0, 0, 0, 0, 0, sk, 1 if is_irrev else 0)

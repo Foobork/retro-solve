@@ -178,10 +178,44 @@ jobs:
 
       - name: Run Best-First Atomic Solver
         id: solver
+        env:
+          CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
         run: |
+          set -o pipefail
           THREADS=$(nproc)
           echo "Running solve_best_first.py with ${THREADS} threads..."
-          python3 tool/solve_best_first.py \
+
+          upload_heartbeat() {
+            local ok=0
+            if [ -f data/best_first_status.json ]; then
+              cp -f data/best_first_status.json data/best_first_status.live.json 2>/dev/null || true
+              rclone copyto "data/best_first_status.live.json" "gdrive:best_first_status.json" --quiet || ok=1
+            fi
+            if [ -f data/solver.log ]; then
+              tail -n 200 data/solver.log > data/solver_tail.log 2>/dev/null || true
+              rclone copyto "data/solver_tail.log" "gdrive:solver_tail.log" --quiet || ok=1
+            fi
+            if [ "$ok" -ne 0 ]; then
+              /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
+              [ -f data/best_first_status.live.json ] && rclone copyto "data/best_first_status.live.json" "gdrive:best_first_status.json" --quiet || true
+              [ -f data/solver_tail.log ] && rclone copyto "data/solver_tail.log" "gdrive:solver_tail.log" --quiet || true
+            fi
+          }
+
+          (
+            sleep 60
+            while true; do
+              upload_heartbeat
+              sleep 300
+            done
+          ) &
+          HEARTBEAT_PID=$!
+          trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true; wait "$HEARTBEAT_PID" 2>/dev/null || true' EXIT
+
+          python3 -u tool/solve_best_first.py \
             --line "${{ github.event.inputs.target_line }}" \
             --db "data/Atomic.db" \
             --backup-db "" \
@@ -194,7 +228,7 @@ jobs:
             --max-depth "${{ github.event.inputs.max_depth }}" \
             --timeout-minutes "${{ github.event.inputs.timeout_minutes }}" \
             --threads "${THREADS}" \
-            --status-file "data/best_first_status.json"
+            --status-file "data/best_first_status.json" 2>&1 | tee data/solver.log
 
       - name: Checkpoint WAL & Push Atomic Database to Google Drive
         id: push-db
@@ -220,6 +254,15 @@ jobs:
             echo "Upload failed; refreshing OAuth token and retrying once..."
             /tmp/refresh_rclone_token.sh
             rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --progress --stats 15s
+          fi
+
+          # Push final status and log tail snapshots
+          if [ -f data/best_first_status.json ]; then
+            rclone copyto "data/best_first_status.json" "gdrive:best_first_status.json" --quiet || true
+          fi
+          if [ -f data/solver.log ]; then
+            tail -n 200 data/solver.log > data/solver_tail.log 2>/dev/null || true
+            rclone copyto "data/solver_tail.log" "gdrive:solver_tail.log" --quiet || true
           fi
 
       - name: Write Solver Step Summary

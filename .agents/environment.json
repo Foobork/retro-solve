@@ -1,0 +1,3 @@
+{
+  "install": "flutter pub get && pip3 install --no-input -r requirements.txt"
+}

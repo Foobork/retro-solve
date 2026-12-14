@@ -645,11 +645,13 @@ class UnattendedBestFirstSolver:
             return parsed
 
         try:
+            probe_depth = (self.engine_depth + 2) if is_attacker_turn else self.engine_depth
             if cached_res is not None:
                 results = list(cached_res)
             else:
-                # Fast single-PV probe first (~10-15x faster than MultiPV=5 on forced mates)
-                results = _run_analyse(new_game=False, multipv_override=1)
+                # Fast single-PV probe first (~10-15x faster than MultiPV=5 on forced mates);
+                # use depth+2 on Attacker (OR) nodes for stronger move selection without MultiPV=5@d18 cost.
+                results = _run_analyse(new_game=False, depth_override=probe_depth, multipv_override=1)
             # If the top evaluation unexpectedly drops below min_win_cp (e.g. 0 cp from
             # a stale repetition/draw entry in FSF's transposition table), re-verify
             # once with a clean TT (ucinewgame) before caching or triggering score_drop.
@@ -662,7 +664,7 @@ class UnattendedBestFirstSolver:
                         top_cp_w,
                     )
                     self.engine_evals_count += 1
-                    results = _run_analyse(new_game=True, multipv_override=1)
+                    results = _run_analyse(new_game=True, depth_override=probe_depth, multipv_override=1)
                     if results:
                         _, _, top_cp_w, top_mate_w = results[0]
                 # Adaptive single-PV mate finder: in crushing positions (native FSF >= +15.00,
@@ -679,6 +681,7 @@ class UnattendedBestFirstSolver:
                             abs(top_cp_w) >= 1000
                             and (count_pieces(bfen) <= 14 or near_cutoff or is_defender_high_branch)
                         )
+                        or (not is_attacker_turn and abs(top_cp_w) >= 1200)
                     )
                 ):
                     use_boosted = (
@@ -688,10 +691,16 @@ class UnattendedBestFirstSolver:
                     )
                     if use_boosted:
                         self.deep_mate_checked.add(bfen)
-                    mate_time = 2.0 if is_defender_high_branch else (1.5 if use_boosted else 0.8)
+                    mate_time = (
+                        4.0
+                        if (is_defender_high_branch and abs(top_cp_w) >= 1200)
+                        else (2.0 if is_defender_high_branch else (1.5 if use_boosted else 0.8))
+                    )
                     deep_res = _run_analyse(
                         new_game=False,
-                        depth_override=max(self.engine_depth + 10, 26) if use_boosted else max(self.engine_depth + 6, 22),
+                        depth_override=max(self.engine_depth + 14, 30)
+                        if (is_defender_high_branch and abs(top_cp_w) >= 1200)
+                        else (max(self.engine_depth + 10, 26) if use_boosted else max(self.engine_depth + 6, 22)),
                         multipv_override=1,
                         time_limit=mate_time,
                     )
@@ -701,7 +710,8 @@ class UnattendedBestFirstSolver:
                             results = [deep_res[0]] + [r for r in results if r[0] != d_uci]
                             top_mate_w = d_mate_w
 
-                # Only expand to MultiPV=self.multipv on non-mate Attacker (OR) nodes
+                # Only expand to MultiPV=self.multipv on non-mate Attacker (OR) nodes,
+                # running at base engine_depth (16) for speed while preserving depth+2 PV1 first.
                 if (
                     cached_res is None
                     and is_attacker_turn
@@ -709,9 +719,10 @@ class UnattendedBestFirstSolver:
                     and results
                     and results[0][3] is None
                 ):
-                    mpv_res = _run_analyse(new_game=False, multipv_override=self.multipv)
+                    pv1_d18 = results[0]
+                    mpv_res = _run_analyse(new_game=False, depth_override=self.engine_depth, multipv_override=self.multipv)
                     if mpv_res:
-                        results = mpv_res
+                        results = [pv1_d18] + [r for r in mpv_res if r[0] != pv1_d18[0]]
         except chess.engine.EngineTerminatedError:
             self.interrupted = True
             return []

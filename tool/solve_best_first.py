@@ -563,10 +563,14 @@ class UnattendedBestFirstSolver:
         bfen: str,
         near_cutoff: bool = False,
         is_defender_high_branch: bool = False,
+        is_attacker_turn: bool = True,
     ) -> List[Tuple[str, str, Optional[int], Optional[int]]]:
         """
         Returns list of (uci, san, cp_white, mate_white) sorted best-first for side to move.
         Checks in-memory cache first, then SQLite `engine_cache`, and finally runs Fairy-Stockfish.
+        Runs MultiPV=1 first so forced-mate leaves (~90% of calls) and Defender AND nodes
+        avoid the ~10-15x overhead of MultiPV=5; only expands to MultiPV=self.multipv on
+        non-mate Attacker (OR) nodes.
         """
         cached_res: Optional[List[Tuple[str, str, Optional[int], Optional[int]]]] = None
         if bfen in self.eval_cache:
@@ -644,7 +648,8 @@ class UnattendedBestFirstSolver:
             if cached_res is not None:
                 results = list(cached_res)
             else:
-                results = _run_analyse(new_game=False)
+                # Fast single-PV probe first (~10-15x faster than MultiPV=5 on forced mates)
+                results = _run_analyse(new_game=False, multipv_override=1)
             # If the top evaluation unexpectedly drops below min_win_cp (e.g. 0 cp from
             # a stale repetition/draw entry in FSF's transposition table), re-verify
             # once with a clean TT (ucinewgame) before caching or triggering score_drop.
@@ -657,13 +662,16 @@ class UnattendedBestFirstSolver:
                         top_cp_w,
                     )
                     self.engine_evals_count += 1
-                    results = _run_analyse(new_game=True)
+                    results = _run_analyse(new_game=True, multipv_override=1)
+                    if results:
+                        _, _, top_cp_w, top_mate_w = results[0]
                 # Adaptive single-PV mate finder: in crushing positions (native FSF >= +15.00,
                 # or >= +10.00 with <= 14 pieces, near cutoff, or high-branching Defender node)
-                # where MultiPV=5 at depth 16 sees no forced mate yet, run a fast single-PV deep
+                # where depth 16 sees no forced mate yet, run a fast single-PV deep
                 # pass to spot the mate immediately and terminate the subtree instead of expanding.
-                elif (
-                    top_mate_w is None
+                if (
+                    results
+                    and top_mate_w is None
                     and top_cp_w is not None
                     and (
                         abs(top_cp_w) >= 1500
@@ -691,6 +699,19 @@ class UnattendedBestFirstSolver:
                         d_uci, d_san, d_cp_w, d_mate_w = deep_res[0]
                         if (top_cp_w > 0 and d_mate_w > 0) or (top_cp_w < 0 and d_mate_w < 0):
                             results = [deep_res[0]] + [r for r in results if r[0] != d_uci]
+                            top_mate_w = d_mate_w
+
+                # Only expand to MultiPV=self.multipv on non-mate Attacker (OR) nodes
+                if (
+                    cached_res is None
+                    and is_attacker_turn
+                    and self.multipv > 1
+                    and results
+                    and results[0][3] is None
+                ):
+                    mpv_res = _run_analyse(new_game=False, multipv_override=self.multipv)
+                    if mpv_res:
+                        results = mpv_res
         except chess.engine.EngineTerminatedError:
             self.interrupted = True
             return []
@@ -1018,6 +1039,7 @@ class UnattendedBestFirstSolver:
                 bfen,
                 near_cutoff=near_cutoff,
                 is_defender_high_branch=is_defender_high_branch,
+                is_attacker_turn=is_attacker_turn,
             )
             if not evals:
                 return False, "no_evals"

@@ -609,14 +609,16 @@ class UnattendedBestFirstSolver:
         self.engine_evals_count += 1
         clean_board = chess.variant.AtomicBoard(bfen + " 0 1")
 
+        base_depth = (self.engine_depth + 2) if is_attacker_turn else self.engine_depth
+
         def _run_analyse(new_game: bool = False, depth_override: Optional[int] = None, multipv_override: Optional[int] = None, time_limit: Optional[float] = None):
             kwargs = {"multipv": multipv_override if multipv_override is not None else self.multipv}
             if new_game:
                 kwargs["game"] = object()
             limit = (
-                chess.engine.Limit(depth=depth_override or self.engine_depth, time=time_limit)
+                chess.engine.Limit(depth=depth_override or base_depth, time=time_limit)
                 if time_limit is not None
-                else chess.engine.Limit(depth=depth_override or self.engine_depth)
+                else chess.engine.Limit(depth=depth_override or base_depth)
             )
             infos_raw = self.engine.analyse(
                 clean_board,

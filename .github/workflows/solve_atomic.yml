@@ -42,7 +42,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: "solve-atomic"
+  group: "solve-atomic-${{ inputs.gdrive_db_name || 'Atomic.db' }}"
   cancel-in-progress: false
 
 env:
@@ -174,12 +174,36 @@ jobs:
             rclone copyto "gdrive:${DB_NAME}" "data/Atomic.db" --progress --stats 15s
             ls -lh data/Atomic.db
           else
-            echo "No existing ${DB_NAME} found on Google Drive; starting fresh DB."
+            echo "No existing ${DB_NAME} found on Google Drive; initializing fresh DB schema."
+            sqlite3 data/Atomic.db "
+              PRAGMA journal_mode = WAL;
+              CREATE TABLE IF NOT EXISTS positions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                bfen TEXT UNIQUE NOT NULL,
+                assigned_result INTEGER,
+                assigned_dtw INTEGER,
+                assigned_cp INTEGER,
+                computed_result INTEGER,
+                computed_dtw INTEGER,
+                computed_cp INTEGER,
+                proof_status INTEGER DEFAULT 0,
+                pn INTEGER DEFAULT 1,
+                dn INTEGER DEFAULT 1,
+                proven_move_id INTEGER
+              );
+              CREATE TABLE IF NOT EXISTS edges (
+                source_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                PRIMARY KEY (source_id, target_id)
+              ) WITHOUT ROWID;
+              CREATE INDEX IF NOT EXISTS idx_edges_target ON edges (target_id, source_id);
+            "
           fi
 
       - name: Run Best-First Atomic Solver
         id: solver
         env:
+          DB_NAME: ${{ github.event.inputs.gdrive_db_name }}
           CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
@@ -189,20 +213,29 @@ jobs:
           THREADS=$(nproc)
           echo "Running solve_best_first.py with ${THREADS} threads..."
 
+          if [ "${DB_NAME:-Atomic.db}" = "Atomic.db" ]; then
+            STATUS_REMOTE="best_first_status.json"
+            LOG_REMOTE="solver_tail.log"
+          else
+            STEM="${DB_NAME%.db}"
+            STATUS_REMOTE="${STEM}_status.json"
+            LOG_REMOTE="${STEM}_tail.log"
+          fi
+
           upload_heartbeat() {
             local ok=0
             if [ -f data/best_first_status.json ]; then
               cp -f data/best_first_status.json data/best_first_status.live.json 2>/dev/null || true
-              rclone copyto "data/best_first_status.live.json" "gdrive:best_first_status.json" --quiet || ok=1
+              rclone copyto "data/best_first_status.live.json" "gdrive:${STATUS_REMOTE}" --quiet || ok=1
             fi
             if [ -f data/solver.log ]; then
               tail -n 200 data/solver.log > data/solver_tail.log 2>/dev/null || true
-              rclone copyto "data/solver_tail.log" "gdrive:solver_tail.log" --quiet || ok=1
+              rclone copyto "data/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || ok=1
             fi
             if [ "$ok" -ne 0 ]; then
               /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
-              [ -f data/best_first_status.live.json ] && rclone copyto "data/best_first_status.live.json" "gdrive:best_first_status.json" --quiet || true
-              [ -f data/solver_tail.log ] && rclone copyto "data/solver_tail.log" "gdrive:solver_tail.log" --quiet || true
+              [ -f data/best_first_status.live.json ] && rclone copyto "data/best_first_status.live.json" "gdrive:${STATUS_REMOTE}" --quiet || true
+              [ -f data/solver_tail.log ] && rclone copyto "data/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || true
             fi
           }
 
@@ -248,6 +281,15 @@ jobs:
           sqlite3 data/Atomic.db "PRAGMA wal_checkpoint(TRUNCATE);" || true
           ls -lh data/Atomic.db
 
+          if [ "${DB_NAME:-Atomic.db}" = "Atomic.db" ]; then
+            STATUS_REMOTE="best_first_status.json"
+            LOG_REMOTE="solver_tail.log"
+          else
+            STEM="${DB_NAME%.db}"
+            STATUS_REMOTE="${STEM}_status.json"
+            LOG_REMOTE="${STEM}_tail.log"
+          fi
+
           # Refresh OAuth token right before upload; on failure, re-refresh and retry once
           /tmp/refresh_rclone_token.sh
           echo "Uploading data/Atomic.db to gdrive:${DB_NAME}..."
@@ -259,11 +301,11 @@ jobs:
 
           # Push final status and log tail snapshots
           if [ -f data/best_first_status.json ]; then
-            rclone copyto "data/best_first_status.json" "gdrive:best_first_status.json" --quiet || true
+            rclone copyto "data/best_first_status.json" "gdrive:${STATUS_REMOTE}" --quiet || true
           fi
           if [ -f data/solver.log ]; then
             tail -n 200 data/solver.log > data/solver_tail.log 2>/dev/null || true
-            rclone copyto "data/solver_tail.log" "gdrive:solver_tail.log" --quiet || true
+            rclone copyto "data/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || true
           fi
 
       - name: Write Solver Step Summary

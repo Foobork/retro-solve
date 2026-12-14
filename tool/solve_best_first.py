@@ -216,7 +216,6 @@ class UnattendedBestFirstSolver:
 
         # Session-level memoization of path-independent failed positions: bfen -> failure_reason
         self.failed_bfens: Dict[str, str] = {}
-        self.probed_bfens: Set[str] = set()
 
         # Session-level set of positions already checked by the boosted near-cutoff mate finder
         self.deep_mate_checked: Set[str] = set()
@@ -962,8 +961,6 @@ class UnattendedBestFirstSolver:
         ply: int,
         attacking_color: chess.Color,
         path_bfens: Set[str],
-        node_deadline: Optional[int] = None,
-        time_deadline: Optional[float] = None,
     ) -> Tuple[bool, str]:
         """
         Returns (proven: bool, failure_reason: str).
@@ -976,10 +973,6 @@ class UnattendedBestFirstSolver:
             logger.warning("Reached timeout of %.1f minutes. Stopping cleanly...", self.timeout_sec / 60.0)
             self.interrupted = True
             return False, "timeout"
-        if (node_deadline is not None and self.nodes_explored >= node_deadline) or (
-            time_deadline is not None and time.time() >= time_deadline
-        ):
-            return False, "budget_exceeded"
 
         self.nodes_explored += 1
         bfen = to_bfen(board)
@@ -1304,74 +1297,6 @@ class UnattendedBestFirstSolver:
                 expanded_irrev = False
                 expanded_all = False
                 tried_ucis: Set[str] = set()
-
-                # Bounded-work quick probe (Phase 1): at mid/deep Attacker OR nodes (ply >= 14)
-                # when not already inside an ancestor's probe budget, test up to top 3 strong
-                # candidates (score_key >= 700, within 600 cp of PV1, not already a mate) with a
-                # 250-node budget each so a fast forcing mate in PV2/PV3 wins immediately instead
-                # of grinding hours on a slow quiet PV1.
-                if (
-                    node_deadline is None
-                    and time_deadline is None
-                    and board.ply() >= 14
-                    and bfen not in self.probed_bfens
-                    and len(candidates) >= 2
-                ):
-                    top_sk = candidates[0][4]
-                    if top_sk < 90000:
-                        probe_cands = [
-                            c for c in candidates[:3]
-                            if c[4] >= max(self.min_win_cp, 700) and c[4] >= top_sk - 600
-                        ]
-                        if len(probe_cands) >= 2:
-                            self.probed_bfens.add(bfen)
-                            failed_probe_ucis: Set[str] = set()
-                            for p_idx, (c_uci, c_san, c_cp_w, c_mate_w, c_sk, c_irrev) in enumerate(probe_cands):
-                                if self.interrupted:
-                                    return False, "stopped"
-                                move = chess.Move.from_uci(c_uci)
-                                board.push(move)
-                                child_bfen = to_bfen(board)
-                                self.add_link(bfen, child_bfen)
-                                self.current_line_san.append(c_san)
-                                self.ply_progress[ply] = f"{c_san}[P{p_idx + 1}/{len(probe_cands)}]"
-
-                                child_ok, reason = self.prove_mate_recursive(
-                                    board=board,
-                                    ply=ply + 1,
-                                    attacking_color=attacking_color,
-                                    path_bfens=path_bfens,
-                                    node_deadline=self.nodes_explored + 150,
-                                    time_deadline=time.time() + 30.0,
-                                )
-
-                                self.current_line_san.pop()
-                                board.pop()
-
-                                if child_ok:
-                                    self.ply_progress.pop(ply, None)
-                                    self.solve_bfen(bfen)
-                                    return True, "proven"
-                                if reason in ("stopped", "timeout"):
-                                    self.ply_progress.pop(ply, None)
-                                    return False, reason
-                                if reason == "budget_exceeded":
-                                    logger.info(
-                                        "[probe-pause] %s at ply %d (cp=%s) paused (budget); rotating",
-                                        c_san,
-                                        ply,
-                                        c_cp_w,
-                                    )
-                                else:
-                                    failed_probe_ucis.add(c_uci)
-                                    tried_ucis.add(c_uci)
-                                    last_reason = reason
-                                    if reason == "cycle":
-                                        saw_cycle = True
-
-                            if failed_probe_ucis:
-                                candidates = [c for c in candidates if c[0] not in failed_probe_ucis]
-
                 idx = 0
                 while idx < len(candidates):
                     if self.interrupted:
@@ -1392,8 +1317,6 @@ class UnattendedBestFirstSolver:
                         ply=ply + 1,
                         attacking_color=attacking_color,
                         path_bfens=path_bfens,
-                        node_deadline=node_deadline,
-                        time_deadline=time_deadline,
                     )
 
                     self.current_line_san.pop()
@@ -1404,13 +1327,8 @@ class UnattendedBestFirstSolver:
                         self.solve_bfen(bfen)
                         return True, "proven"
 
-                    if reason in ("stopped", "timeout"):
-                        self.ply_progress.pop(ply, None)
-                        return False, reason
-
-                    if reason == "budget_exceeded":
-                        self.ply_progress.pop(ply, None)
-                        return False, "budget_exceeded"
+                    if reason == "stopped":
+                        return False, "stopped"
 
                     last_reason = reason
                     if reason == "cycle":
@@ -1547,17 +1465,12 @@ class UnattendedBestFirstSolver:
                         ply=ply + 1,
                         attacking_color=attacking_color,
                         path_bfens=path_bfens,
-                        node_deadline=node_deadline,
-                        time_deadline=time_deadline,
                     )
 
                     self.current_line_san.pop()
                     board.pop()
 
                     if not child_ok:
-                        self.ply_progress.pop(ply, None)
-                        if reason == "budget_exceeded":
-                            return False, "budget_exceeded"
                         logger.info(
                             "[defense-holds] Defender move %s (%d/%d) at ply %d held (%s)",
                             m_san,
@@ -1566,6 +1479,7 @@ class UnattendedBestFirstSolver:
                             ply,
                             reason,
                         )
+                        self.ply_progress.pop(ply, None)
                         if reason in (
                             "score_drop",
                             "defender_mate",

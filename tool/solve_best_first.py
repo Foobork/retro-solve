@@ -679,6 +679,7 @@ class UnattendedBestFirstSolver:
                             abs(top_cp_w) >= 1000
                             and (count_pieces(bfen) <= 14 or near_cutoff or is_defender_high_branch)
                         )
+                        or (not is_attacker_turn and abs(top_cp_w) >= 1200)
                     )
                 ):
                     use_boosted = (
@@ -688,10 +689,16 @@ class UnattendedBestFirstSolver:
                     )
                     if use_boosted:
                         self.deep_mate_checked.add(bfen)
-                    mate_time = 2.0 if is_defender_high_branch else (1.5 if use_boosted else 0.8)
+                    mate_time = (
+                        4.0
+                        if (is_defender_high_branch and abs(top_cp_w) >= 1200)
+                        else (2.0 if is_defender_high_branch else (1.5 if use_boosted else 0.8))
+                    )
                     deep_res = _run_analyse(
                         new_game=False,
-                        depth_override=max(self.engine_depth + 10, 26) if use_boosted else max(self.engine_depth + 6, 22),
+                        depth_override=max(self.engine_depth + 14, 30)
+                        if (is_defender_high_branch and abs(top_cp_w) >= 1200)
+                        else (max(self.engine_depth + 10, 26) if use_boosted else max(self.engine_depth + 6, 22)),
                         multipv_override=1,
                         time_limit=mate_time,
                     )

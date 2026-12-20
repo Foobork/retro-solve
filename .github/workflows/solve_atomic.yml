@@ -239,15 +239,50 @@ jobs:
             fi
           }
 
+          upload_db_checkpoint() {
+            if [ ! -f data/Atomic.db ]; then
+              return 0
+            fi
+            local snap="data/Atomic.checkpoint.db"
+            rm -f "$snap"
+            echo "[checkpoint] Creating SQLite online backup snapshot..."
+            if ! sqlite3 -cmd ".timeout 30000" data/Atomic.db ".backup '${snap}'"; then
+              echo "[checkpoint] WARNING: SQLite backup failed; skipping this hourly upload."
+              rm -f "$snap"
+              return 0
+            fi
+            if [ ! -s "$snap" ]; then
+              echo "[checkpoint] WARNING: Snapshot is empty; skipping upload."
+              rm -f "$snap"
+              return 0
+            fi
+            /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
+            echo "[checkpoint] Uploading hourly snapshot to gdrive:${DB_NAME}..."
+            if ! rclone copyto "$snap" "gdrive:${DB_NAME}" --quiet; then
+              echo "[checkpoint] Upload failed; refreshing OAuth token and retrying once..."
+              /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
+              rclone copyto "$snap" "gdrive:${DB_NAME}" --quiet || echo "[checkpoint] WARNING: Hourly upload retry failed."
+            else
+              echo "[checkpoint] Hourly upload to gdrive:${DB_NAME} completed."
+            fi
+            rm -f "$snap"
+          }
+
           (
             sleep 60
+            LAST_DB_CHECKPOINT=$(date +%s)
             while true; do
               upload_heartbeat
+              NOW=$(date +%s)
+              if [ $((NOW - LAST_DB_CHECKPOINT)) -ge 3600 ]; then
+                upload_db_checkpoint
+                LAST_DB_CHECKPOINT=$(date +%s)
+              fi
               sleep 300
             done
           ) &
           HEARTBEAT_PID=$!
-          trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true; wait "$HEARTBEAT_PID" 2>/dev/null || true' EXIT
+          trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true; wait "$HEARTBEAT_PID" 2>/dev/null || true; rm -f data/Atomic.checkpoint.db' EXIT
 
           python3 -u tool/solve_best_first.py \
             --line "${{ github.event.inputs.target_line }}" \

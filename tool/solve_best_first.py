@@ -1159,14 +1159,13 @@ class UnattendedBestFirstSolver:
                         )
                     elif c_ev.result is None and c_ev.cp is not None:
                         db_att_cp = c_ev.cp if attacking_color == chess.WHITE else -c_ev.cp
+                        # Cap inflated non-decisive backpropagated CP scores (e.g. +152.65)
+                        # and prefer FSF's native score when the move is already in cand_map.
+                        db_att_cp_clamped = min(db_att_cp, 3000)
                         if db_att_cp >= self.min_win_cp:
-                            if m_uci in cand_map:
-                                u, s, cpw, mw, sk, irr = cand_map[m_uci]
-                                if db_att_cp > sk:
-                                    cand_map[m_uci] = (u, s, c_ev.cp, mw, db_att_cp, irr)
-                            else:
+                            if m_uci not in cand_map:
                                 m_san = board.san(m)
-                                cand_map[m_uci] = (m_uci, m_san, c_ev.cp, None, db_att_cp, is_irrev)
+                                cand_map[m_uci] = (m_uci, m_san, c_ev.cp, None, db_att_cp_clamped, is_irrev)
 
                 # Move ordering for Attacker (OR node):
                 # - Tier 3: DB proven win (shortest DTW first)
@@ -1202,30 +1201,39 @@ class UnattendedBestFirstSolver:
                     and chess.square_distance(att_k_sq, def_k_sq) == 1
                 )
 
-                mopup_min_cp = min(2000, max(500, native_att_cp - 300))
+                mopup_min_cp = min(2000, max(1000, native_att_cp - 300))
                 mopup_cache: Dict[str, Tuple[int, int, int, int, int, int, int]] = {}
-                # Favor decisively winning multi-piece Atomic explosions (2-for-1, 3-for-1, etc.)
-                # over quiet queen shuffles to slash piece count and defender branching factor.
+                # Only favor multi-piece Atomic explosions inside crushing endgames/shuffling
+                # so middlegame tactical choices (e.g. 12. exf5 vs 12. Bxh7) follow FSF.
                 multi_explosion_cache: Dict[str, Tuple[int, int]] = {}
-                before_enemy_cnt = board.occupied_co[not attacking_color].bit_count()
-                before_own_cnt = board.occupied_co[attacking_color].bit_count()
-                for uci_k, item in cand_map.items():
-                    if 700 <= item[4] < 50000:
-                        mv = chess.Move.from_uci(uci_k)
-                        if board.is_capture(mv):
-                            board.push(mv)
-                            enemy_lost = before_enemy_cnt - board.occupied_co[not attacking_color].bit_count()
-                            own_lost = before_own_cnt - board.occupied_co[attacking_color].bit_count()
-                            board.pop()
-                            if enemy_lost >= 2 and enemy_lost > own_lost:
-                                multi_explosion_cache[uci_k] = (enemy_lost - own_lost, enemy_lost)
+                if is_crushing:
+                    before_enemy_cnt = board.occupied_co[not attacking_color].bit_count()
+                    before_own_cnt = board.occupied_co[attacking_color].bit_count()
+                    for uci_k, item in cand_map.items():
+                        if mopup_min_cp <= item[4] < 50000:
+                            mv = chess.Move.from_uci(uci_k)
+                            if board.is_capture(mv):
+                                board.push(mv)
+                                enemy_lost = before_enemy_cnt - board.occupied_co[not attacking_color].bit_count()
+                                own_lost = before_own_cnt - board.occupied_co[attacking_color].bit_count()
+                                board.pop()
+                                if enemy_lost >= 2 and enemy_lost > own_lost:
+                                    multi_explosion_cache[uci_k] = (enemy_lost - own_lost, enemy_lost)
 
                 if is_crushing:
                     for uci_k, item in cand_map.items():
                         if mopup_min_cp <= item[4] < 50000:
                             mv = chess.Move.from_uci(uci_k)
                             moved_piece = board.piece_type_at(mv.from_square)
-                            is_cap = 1 if board.is_capture(mv) else 0
+                            captured_piece = board.piece_type_at(mv.to_square)
+                            # In Atomic, captures explode the capturing piece too; avoid ranking
+                            # Q/R self-explosions on pawns/minors as preferred mop-up captures.
+                            heavy_for_light = (
+                                moved_piece in (chess.QUEEN, chess.ROOK)
+                                and captured_piece in (chess.PAWN, chess.KNIGHT, chess.BISHOP, None)
+                                and uci_k not in multi_explosion_cache
+                            )
+                            is_cap = 1 if (board.is_capture(mv) and not heavy_for_light) else 0
                             if is_cap and uci_k in multi_explosion_cache:
                                 is_cap = 1 + multi_explosion_cache[uci_k][0]
                             is_pawn = 1 if moved_piece == chess.PAWN else 0
@@ -1256,11 +1264,11 @@ class UnattendedBestFirstSolver:
                             board.pop()
                             mopup_cache[uci_k] = (
                                 is_cap,
+                                sep_kings,
                                 forcing_low_branch,
                                 is_pawn,
                                 non_king_chk,
                                 heavy_approach,
-                                sep_kings,
                                 -def_replies,
                             )
 
@@ -1273,9 +1281,9 @@ class UnattendedBestFirstSolver:
                     if sk >= 50000:
                         return (2, sk, 0, 0, 0, 0, 0, 0, 0, 0)
                     if is_crushing and uci_k in mopup_cache:
-                        is_cap, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, sep_kings, neg_replies = mopup_cache[uci_k]
-                        return (1, is_cap, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, sep_kings, neg_replies, sk, 1 if is_irrev else 0)
-                    if uci_k in multi_explosion_cache:
+                        is_cap, sep_kings, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, neg_replies = mopup_cache[uci_k]
+                        return (1, is_cap, sep_kings, forcing_low_branch, is_pawn, non_king_chk, heavy_approach, neg_replies, sk, 1 if is_irrev else 0)
+                    if is_crushing and uci_k in multi_explosion_cache:
                         net_gain, enemy_lost = multi_explosion_cache[uci_k]
                         return (1, 1 + net_gain, enemy_lost, 0, 0, 0, 0, 0, sk, 1)
                     if prioritize_irrev and is_irrev and sk >= self.min_win_cp:

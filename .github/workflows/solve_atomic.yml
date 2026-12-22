@@ -257,13 +257,11 @@ jobs:
               return 0
             fi
             /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
-            echo "[checkpoint] Uploading hourly snapshot to gdrive:${DB_NAME}..."
-            if ! rclone copyto "$snap" "gdrive:${DB_NAME}" --quiet; then
-              echo "[checkpoint] Upload failed; refreshing OAuth token and retrying once..."
-              /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
-              rclone copyto "$snap" "gdrive:${DB_NAME}" --quiet || echo "[checkpoint] WARNING: Hourly upload retry failed."
+            echo "[checkpoint] Uploading 2h snapshot to gdrive:${DB_NAME}..."
+            if ! rclone copyto "$snap" "gdrive:${DB_NAME}" --drive-chunk-size 128M --quiet; then
+              echo "[checkpoint] WARNING: 2h upload failed; skipping retry to avoid 429 rate-limit."
             else
-              echo "[checkpoint] Hourly upload to gdrive:${DB_NAME} completed."
+              echo "[checkpoint] 2h upload to gdrive:${DB_NAME} completed."
             fi
             rm -f "$snap"
           }
@@ -274,7 +272,7 @@ jobs:
             while true; do
               upload_heartbeat
               NOW=$(date +%s)
-              if [ $((NOW - LAST_DB_CHECKPOINT)) -ge 3600 ]; then
+              if [ $((NOW - LAST_DB_CHECKPOINT)) -ge 7200 ]; then
                 upload_db_checkpoint
                 LAST_DB_CHECKPOINT=$(date +%s)
               fi
@@ -328,10 +326,10 @@ jobs:
           # Refresh OAuth token right before upload; on failure, re-refresh and retry once
           /tmp/refresh_rclone_token.sh
           echo "Uploading data/Atomic.db to gdrive:${DB_NAME}..."
-          if ! rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --progress --stats 15s; then
+          if ! rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --drive-chunk-size 128M --progress --stats 15s; then
             echo "Upload failed; refreshing OAuth token and retrying once..."
             /tmp/refresh_rclone_token.sh
-            rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --progress --stats 15s
+            rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --drive-chunk-size 128M --progress --stats 15s
           fi
 
           # Push final status and log tail snapshots
@@ -372,6 +370,25 @@ jobs:
           retention-days: 14
           path: |
             data/best_first_status.json
+
+      - name: Compress Atomic.db (fallback on Drive upload failure)
+        if: always() && steps.push-db.outcome == 'failure'
+        run: |
+          if [ -f data/Atomic.db ]; then
+            echo "Drive upload failed; compressing data/Atomic.db as fallback artifact..."
+            gzip -1 -k -f data/Atomic.db
+            ls -lh data/Atomic.db.gz
+          fi
+
+      - name: Upload Atomic.db Fallback Artifact
+        uses: actions/upload-artifact@v7
+        if: always() && steps.push-db.outcome == 'failure'
+        with:
+          name: atomic-db-fallback-${{ github.run_number }}
+          retention-days: 7
+          path: |
+            data/Atomic.db.gz
+          compression-level: 0
 
       - name: Chain Next Solver Run
         if: ${{ steps.push-db.outcome == 'success' && inputs.auto_chain }}

@@ -5,7 +5,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'antichess_tb_ffi.dart';
 
 Future<void> main(List<String> args) async {
-  final dbPath = args.isNotEmpty ? args[0] : 'data/Antichess.db';
+  final dbPath = args.isNotEmpty ? args[0] : 'data/databases/Antichess.db';
   final sw = Stopwatch()..start();
 
   print('Initializing Antichess 2-4 piece DTW Tablebase Prober...');

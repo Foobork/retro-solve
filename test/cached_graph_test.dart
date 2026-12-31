@@ -187,5 +187,45 @@ void main() {
       expect(frontierVertex.effectiveEval, isNull);
       expect(frontierVertex.links.isEmpty, isTrue);
     });
+
+    test('unproven mate preserves mate-level eval instead of dropping back to +7 when sub-branch is proved mate', () async {
+      final db = DatabaseService.instance;
+      const rootP = 'root_p w - -';
+      const defQ = 'def_q b - -';
+      const attR1 = 'att_r1 w - -';
+      const unexpR2 = 'unexp_r2 w - -';
+
+      // Initial state: P and Q evaluated +7, R1 proved mate in 4 plies, R2 unexplored
+      db.upsertNode(rootP, const PositionEval(cp: 700), null);
+      db.upsertNode(defQ, const PositionEval(cp: 700), null);
+      db.upsertNode(attR1, const PositionEval(result: GameResult.whiteWins, dtw: 4), null);
+      db.upsertNode(unexpR2, null, null);
+      db.upsertEdge(rootP, defQ);
+      db.upsertEdge(defQ, attR1);
+      db.upsertEdge(defQ, unexpR2);
+      await db.flush();
+
+      final cachedGraph = CachedGraph(dbService: db, cacheCapacity: 100);
+      await cachedGraph.solveBfenAsync(attR1);
+
+      final qEval = cachedGraph.v[defQ]?.computed;
+      expect(qEval?.result, isNull);
+      expect(qEval?.unprovenResult, equals(GameResult.whiteWins));
+      expect(qEval?.unprovenDtw, equals(5));
+
+      final pEval = cachedGraph.v[rootP]?.computed;
+      expect(pEval?.result, isNull);
+      expect(pEval?.unprovenResult, equals(GameResult.whiteWins));
+      expect(pEval?.unprovenDtw, equals(6));
+
+      // If R2 is later evaluated as +7, defender Q chooses +7 over unproven mate
+      cachedGraph.assign(unexpR2, const PositionEval(cp: 700));
+      await cachedGraph.solveBfenAsync(unexpR2);
+
+      expect(cachedGraph.v[defQ]?.computed?.result, isNull);
+      expect(cachedGraph.v[defQ]?.computed?.unprovenResult, isNull);
+      expect(cachedGraph.v[defQ]?.computed?.cp, equals(700));
+      expect(cachedGraph.v[rootP]?.computed?.cp, equals(700));
+    });
   });
 }

@@ -249,6 +249,13 @@ class CachedGraph extends Graph {
         PositionEval? bestNonDecisiveCandidate;
         bool hasDraw = false;
 
+        int minUnprovenWinDtw = 999999;
+        PositionEval? bestUnprovenWinCandidate;
+
+        int unprovenLosingCount = 0;
+        int maxUnprovenLoseDtw = -1;
+        bool hasNullUnprovenLoseDtw = false;
+
         for (String link in pos.links) {
           final child = v[link];
           final childEval = child?.effectiveEval;
@@ -285,6 +292,23 @@ class CachedGraph extends Graph {
                 bestNonDecisiveCandidate = candidate;
               }
             }
+          } else if (candidate.unprovenResult == targetWin) {
+            final uDtw = candidate.unprovenDtw;
+            if (uDtw != null && uDtw < minUnprovenWinDtw) {
+              minUnprovenWinDtw = uDtw;
+              bestUnprovenWinCandidate = candidate;
+            } else {
+              bestUnprovenWinCandidate ??= candidate;
+            }
+          } else if (candidate.unprovenResult == targetLoss) {
+            unprovenLosingCount++;
+            final uDtw = candidate.unprovenDtw;
+            if (uDtw == null) {
+              hasNullUnprovenLoseDtw = true;
+              maxUnprovenLoseDtw = -1;
+            } else if (!hasNullUnprovenLoseDtw && uDtw > maxUnprovenLoseDtw) {
+              maxUnprovenLoseDtw = uDtw;
+            }
           } else if (candidate.cp != null) {
             if (bestNonDecisiveCandidate == null || bestNonDecisiveCandidate.cp == null) {
               bestNonDecisiveCandidate = candidate;
@@ -312,8 +336,25 @@ class CachedGraph extends Graph {
           // 4. Undecided / unproven
           if (pos.assigned?.result != null) {
             bestCandidate = pos.assigned;
+          } else if (bestUnprovenWinCandidate != null) {
+            bestCandidate = bestUnprovenWinCandidate;
           } else if (bestNonDecisiveCandidate != null) {
             bestCandidate = bestNonDecisiveCandidate;
+          } else if (losingCount > 0 || unprovenLosingCount > 0) {
+            // All explored moves are proven or unproven losses, with unexplored moves remaining.
+            final bool anyNullDtw = (losingCount > 0 && hasNullLoseDtw) ||
+                (unprovenLosingCount > 0 && hasNullUnprovenLoseDtw);
+            final int maxCombined = max(
+              losingCount > 0 ? maxLoseDtw : -1,
+              unprovenLosingCount > 0 ? maxUnprovenLoseDtw : -1,
+            );
+            final int? combinedDtw =
+                anyNullDtw || maxCombined < 0 ? null : maxCombined;
+            bestCandidate = PositionEval(
+              unprovenResult: targetLoss,
+              unprovenDtw: combinedDtw,
+              cp: pos.assigned?.cp,
+            );
           } else if (pos.assigned != null) {
             bestCandidate = pos.assigned;
           }

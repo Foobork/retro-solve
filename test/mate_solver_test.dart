@@ -12,6 +12,7 @@ class _MockMateEngineService extends FairyStockfishService {
   bool _searching = false;
   Timer? _searchTimer;
   final Map<String, List<EngineEvaluation>> responses;
+  final List<String> queriedFens = [];
 
   _MockMateEngineService({this.responses = const {}});
 
@@ -29,6 +30,7 @@ class _MockMateEngineService extends FairyStockfishService {
 
   @override
   Future<void> startSearch(String fen) async {
+    queriedFens.add(fen);
     _searching = true;
     _searchTimer?.cancel();
     _searchTimer = Timer(const Duration(milliseconds: 20), () {
@@ -599,6 +601,195 @@ void main() {
       expect(proven, isTrue);
       expect(graph.v[rootBfen]?.effectiveEval?.result, equals(GameResult.whiteWins));
       expect(graph.v[rootBfen]?.effectiveEval?.dtw, isNotNull);
+    });
+
+    testWidgets('Backtracking from cycle then hitting max depth does not backtrack parent attacker plies',
+        (WidgetTester tester) async {
+      const testFen = '5k2/5p2/5Q2/8/8/8/4P3/4K3 w - - 0 1';
+      final chess = Chess();
+      chess.load(testFen);
+
+      // Ply 0 alternative (should NOT be explored)
+      final chessAlt = Chess();
+      chessAlt.load(testFen);
+      chessAlt.makeMove(chessAlt.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'e1d2'));
+      final posAfterKd2 = chessAlt.fen;
+
+      // 1. e4 (ply 0 -> ply 1)
+      chess.makeMove(chess.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'e2e4'));
+      final posAfterE4 = chess.fen;
+
+      // 1... Kg8 (ply 1 -> ply 2)
+      chess.makeMove(chess.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'f8g8'));
+      final posAfterKg8 = chess.fen;
+
+      // Branch A at ply 2: 2. Qd8+ -> 2... Kg7 -> 3. Qf6+ -> 3... Kg8 (cycle!)
+      final chessCycle = Chess();
+      chessCycle.load(posAfterKg8);
+      chessCycle.makeMove(chessCycle.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'f6d8'));
+      final posAfterQd8 = chessCycle.fen;
+      chessCycle.makeMove(chessCycle.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'g8g7'));
+      final posAfterKg7 = chessCycle.fen;
+      chessCycle.makeMove(chessCycle.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'd8f6'));
+      final posAfterQf6 = chessCycle.fen;
+
+      // Branch B at ply 2: 2. e5 -> 2... Kf8 -> 3. Kd2 -> 3... Ke8 (hits maxDepth = 6)
+      chess.makeMove(chess.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'e4e5'));
+      final posAfterE5 = chess.fen;
+      chess.makeMove(chess.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'g8f8'));
+      final posAfterE5Kf8 = chess.fen;
+      chess.makeMove(chess.generateMoves().firstWhere((m) => '${m.fromAlgebraic}${m.toAlgebraic}' == 'e1d2'));
+      final posAfterE5Kf8Kd2 = chess.fen;
+
+      final engineService = _MockMateEngineService(
+        responses: {
+          testFen: const [
+            EngineEvaluation(candidateMove: 'e2e4', centipawns: 600, depth: 16, fen: testFen),
+            EngineEvaluation(candidateMove: 'e1d2', centipawns: 500, depth: 16, fen: testFen),
+          ],
+          posAfterE4: [
+            EngineEvaluation(candidateMove: 'f8g8', centipawns: -600, depth: 16, fen: posAfterE4),
+          ],
+          posAfterKg8: [
+            EngineEvaluation(candidateMove: 'f6d8', centipawns: 600, depth: 16, fen: posAfterKg8),
+            EngineEvaluation(candidateMove: 'e4e5', centipawns: 500, depth: 16, fen: posAfterKg8),
+          ],
+          posAfterQd8: [
+            EngineEvaluation(candidateMove: 'g8g7', centipawns: -600, depth: 16, fen: posAfterQd8),
+          ],
+          posAfterKg7: [
+            EngineEvaluation(candidateMove: 'd8f6', centipawns: 600, depth: 16, fen: posAfterKg7),
+          ],
+          posAfterQf6: [
+            EngineEvaluation(candidateMove: 'g7g8', centipawns: -600, depth: 16, fen: posAfterQf6),
+          ],
+          posAfterE5: [
+            EngineEvaluation(candidateMove: 'g8f8', centipawns: -500, depth: 16, fen: posAfterE5),
+          ],
+          posAfterE5Kf8: [
+            EngineEvaluation(candidateMove: 'e1d2', centipawns: 500, depth: 16, fen: posAfterE5Kf8),
+          ],
+          posAfterE5Kf8Kd2: [
+            EngineEvaluation(candidateMove: 'f8e8', centipawns: -500, depth: 16, fen: posAfterE5Kf8Kd2),
+          ],
+        },
+      );
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: engineService,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      state.controller.load(testFen);
+      await tester.pumpAndSettle();
+
+      final solverFuture = state.startMateSolver(maxDepth: 6);
+      int pumps = 0;
+      while (state.isMateSolving && pumps < 100) {
+        await tester.pump(const Duration(milliseconds: 50));
+        pumps++;
+      }
+
+      final proven = await solverFuture;
+      await tester.pumpAndSettle();
+
+      expect(proven, isFalse);
+      // Should backtrack once at ply 2, NOT again at ply 0 after hitting maxDepth
+      expect(state.mateSolverCyclesBacktracked, equals(1));
+      expect(state.mateSolverResult?.cyclesBacktracked, equals(1));
+      expect(state.mateSolverResult?.failureReason, contains('Depth cutoff'));
+      // Ply 0's second candidate (1. Kd2) must never have been searched
+      expect(engineService.queriedFens, isNot(contains(posAfterKd2)));
+    });
+
+    testWidgets('Failed mate search clears unproven mate eval after non-mate refutation', (WidgetTester tester) async {
+      // Position where White plays 1. Ke2 (top move).
+      // Black has two defenses: 1... Kh8 (mocked as mate for White) and 1... Kf8 (mocked as non-mate +200 cp, depth cutoff).
+      // Wait: use a simple position with only a couple of legal moves for Black.
+      const rootFen = '6k1/8/8/8/8/8/5P2/4K3 w - - 0 1';
+      final g = Chess()..load(rootFen);
+      final whiteMoves = g.generateMoves();
+      final m1 = whiteMoves.firstWhere((m) => m.fromAlgebraic == 'e1' && m.toAlgebraic == 'd2');
+      final m1San = g.moveToSan(m1);
+      final m1Uci = '${m1.fromAlgebraic}${m1.toAlgebraic}';
+
+      g.makeMove(m1);
+      final childFen = g.fen;
+      final childBfen = g.bfen;
+      final blackMoves = g.generateMoves();
+      final d1 = blackMoves[0];
+      final d2 = blackMoves[1];
+      final d1Uci = '${d1.fromAlgebraic}${d1.toAlgebraic}';
+      final d2Uci = '${d2.fromAlgebraic}${d2.toAlgebraic}';
+
+      g.makeMove(d1);
+      final d1Fen = g.fen;
+      g.undo();
+
+      g.makeMove(d2);
+      final d2Fen = g.fen;
+      final d2Reply = g.generateMoves().first;
+      final d2ReplyUci = '${d2Reply.fromAlgebraic}${d2Reply.toAlgebraic}';
+      g.undo();
+
+      final responses = <String, List<EngineEvaluation>>{
+        rootFen: [
+          EngineEvaluation(candidateMove: m1Uci, centipawns: 250, depth: 16, fen: rootFen),
+        ],
+        childFen: [
+          EngineEvaluation(candidateMove: d1Uci, centipawns: -250, depth: 16, fen: childFen),
+          EngineEvaluation(candidateMove: d2Uci, centipawns: -200, depth: 16, fen: childFen),
+        ],
+        d1Fen: [
+          EngineEvaluation(candidateMove: 'd2e2', mate: 1, depth: 16, fen: d1Fen),
+        ],
+        d2Fen: [
+          EngineEvaluation(candidateMove: d2ReplyUci, centipawns: 200, depth: 16, fen: d2Fen),
+        ],
+      };
+
+      final engineService = _MockMateEngineService(responses: responses);
+
+      // Use CachedGraph (in-memory, dbService unopened) so solveSCC produces unprovenResult
+      final cachedGraph = CachedGraph();
+      graph = cachedGraph;
+
+      await tester.pumpWidget(
+        RetroSolve(
+          initialVariant: DatasetVariant.standard,
+          engineService: engineService,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final state = tester.state<HomePageState>(find.byType(HomePage));
+      state.controller.load(rootFen);
+      await tester.pumpAndSettle();
+
+      final solverFuture = state.startMateSolver(maxDepth: 2);
+      int pumps = 0;
+      while (state.isMateSolving && pumps < 100) {
+        await tester.pump(const Duration(milliseconds: 50));
+        pumps++;
+      }
+
+      final proven = await solverFuture;
+      await tester.pumpAndSettle();
+
+      expect(proven, isFalse);
+      // Verify the first move tried does NOT retain a spurious unproven mate evaluation (~+M...)
+      final moveEval = state.knownMoves
+          .where((m) => m.move == m1San)
+          .map((m) => m.eval)
+          .firstOrNull;
+      expect(moveEval, isNotNull);
+      expect(moveEval!.unprovenResult, isNull,
+          reason: 'Expected non-mate eval after refutation, got ${moveEval.format(isMove: true)}');
+      expect(graph.v[childBfen]?.effectiveEval?.unprovenResult, isNull);
     });
   });
 }

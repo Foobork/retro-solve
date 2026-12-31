@@ -92,8 +92,8 @@ class _Frame {
 }
 
 Future<void> main(List<String> args) async {
-  final proofPath = args.isNotEmpty ? args[0] : 'easy12.rev.proof';
-  final dbPath = args.length > 1 ? args[1] : 'data/Antichess.db';
+  final proofPath = args.isNotEmpty ? args[0] : 'data/proofs/easy12.rev.proof';
+  final dbPath = args.length > 1 ? args[1] : 'data/databases/Antichess.db';
   final dryRun = args.contains('--dry-run');
 
   final proofFile = File(proofPath);

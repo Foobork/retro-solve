@@ -172,7 +172,9 @@ void main() {
     await (graph as CachedGraph).solveBfenAsync(losingChild);
 
     final parentRow = await db.getNode(parentBfen);
-    expect(parentRow!['computed_result'], isNull);
+    expect(GameResult.fromInt(parentRow!['computed_result'] as int?), isNull);
+    expect(parentRow['computed_result'], equals(2));
+    expect(parentRow['computed_dtw'], equals(2));
 
     await db.close();
   });

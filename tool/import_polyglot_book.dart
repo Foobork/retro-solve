@@ -53,7 +53,7 @@ const Map<String, String> kE3RemainingBooks = {
 
 void main(List<String> args) async {
   final isAllE3 = args.isNotEmpty && args[0] == '--all-e3';
-  String dbPath = 'data/Antichess.db';
+  String dbPath = 'data/databases/Antichess.db';
   final binArgs = <String>[];
   String? customRootFen;
 

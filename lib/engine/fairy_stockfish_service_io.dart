@@ -602,10 +602,12 @@ class FairyStockfishService implements EngineService {
   String? _resolveEvalFilePath() {
     final candidates = <Directory>[];
     final cwd = Directory.current.path;
+    candidates.add(Directory('$cwd/data/nnue'));
     candidates.add(Directory(cwd));
 
     var probe = Directory(cwd);
     for (var i = 0; i < 6; i++) {
+      candidates.add(Directory('${probe.path}/data/nnue'));
       candidates.add(probe);
       final parent = probe.parent;
       if (parent.path == probe.path) break;
@@ -613,6 +615,7 @@ class FairyStockfishService implements EngineService {
     }
 
     final exeDir = Directory(File(Platform.resolvedExecutable).parent.path);
+    candidates.add(Directory('${exeDir.path}/data/nnue'));
     candidates.add(exeDir);
 
     final seen = <String>{};

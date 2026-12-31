@@ -7,7 +7,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 void main(List<String> args) async {
   final dbPath = args.isNotEmpty && !args[0].startsWith('--')
       ? args[0]
-      : 'data/Antichess.db';
+      : 'data/databases/Antichess.db';
   final whiteOnly = args.contains('--white-only');
   final swTotal = Stopwatch()..start();
 

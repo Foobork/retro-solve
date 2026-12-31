@@ -409,6 +409,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 _movesTable(),
                 const SizedBox(height: 16),
                 _moveHistoryWidget(width: (constraints.maxWidth - 24).clamp(280.0, 572.0)),
+                if (_isExploring && !_isAnalyzingGame && !_isExploringHistory) ...[
+                  const SizedBox(height: 12),
+                  _exploreProgressWidget(width: (constraints.maxWidth - 24).clamp(280.0, 572.0)),
+                ],
                 if (_isCyborgMode) ...[
                   const SizedBox(height: 12),
                   _cyborgStatusBanner(width: (constraints.maxWidth - 24).clamp(280.0, 572.0)),
@@ -480,6 +484,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
                                         _moveHistoryWidget(width: columnWidth * 2),
+                                        if (_isExploring && !_isAnalyzingGame && !_isExploringHistory) ...[
+                                          const SizedBox(height: 12),
+                                          _exploreProgressWidget(width: columnWidth * 2),
+                                        ],
                                         if (_isCyborgMode) ...[
                                           const SizedBox(height: 12),
                                           _cyborgStatusBanner(width: columnWidth * 2),
@@ -580,6 +588,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
   bool _isExploring = false;
   bool _isExploring1Ply = false;
   bool _isExploringHistory = false;
+  int _exploreProgress = 0;
+  int _exploreTotal = 0;
+  int _exploreNodesEvaluated = 0;
+  int _exploreRootHistoryLen = 0;
+  String _exploreStatus = "";
   bool _isMateSolving = false;
   bool _isCyborgMode = false;
   bool _isCyborgBusy = false;
@@ -775,7 +788,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: Colors.deepPurple.shade900,
                     fontWeight: FontWeight.bold,
                   ),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                 ),
@@ -791,6 +804,86 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               backgroundColor: Colors.deepPurple.shade100,
               valueColor: AlwaysStoppedAnimation<Color>(Colors.deepPurple.shade600),
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _exploreProgressWidget({double? width}) {
+    final double? percent = _exploreTotal > 0
+        ? (_exploreProgress / _exploreTotal).clamp(0.0, 1.0)
+        : null;
+    final String defaultTitle =
+        _isExploring1Ply ? "Exploring 1-ply..." : "Exploring...";
+    final String detailText;
+    if (_exploreTotal > 0) {
+      final pctText = ((percent ?? 0.0) * 100).toStringAsFixed(0);
+      detailText =
+          "$_exploreProgress / $_exploreTotal ($pctText%) • $_exploreNodesEvaluated evaluated";
+    } else {
+      detailText = _exploreNodesEvaluated > 0
+          ? "$_exploreNodesEvaluated evaluated"
+          : "Analyzing position...";
+    }
+
+    return Container(
+      key: const ValueKey('explore-progress-widget'),
+      width: width ?? double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      margin: const EdgeInsets.only(bottom: 8.0),
+      decoration: BoxDecoration(
+        color: Colors.teal.shade50,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: Colors.teal.shade200),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  valueColor:
+                      AlwaysStoppedAnimation<Color>(Colors.teal.shade700),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  _exploreStatus.isNotEmpty ? _exploreStatus : defaultTitle,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: Colors.teal.shade900,
+                    fontWeight: FontWeight.bold,
+                  ),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: percent,
+              minHeight: 6,
+              backgroundColor: Colors.teal.shade100,
+              valueColor: AlwaysStoppedAnimation<Color>(Colors.teal.shade600),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            detailText,
+            style: TextStyle(fontSize: 11, color: Colors.teal.shade800),
+            textAlign: TextAlign.center,
           ),
         ],
       ),
@@ -1095,7 +1188,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                     color: Colors.deepPurple.shade900,
                     fontWeight: FontWeight.bold,
                   ),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                 ),
@@ -1338,7 +1431,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           });
 
           // Auto-populate node directly if not in database and depth is sufficient
-          if (_isExploring || _isAnalyzingGame || _isBatchEvaluating || _isCyborgBusy) return;
+          if (_isExploring || _isMateSolving || _isAnalyzingGame || _isBatchEvaluating || _isCyborgBusy) return;
           final bfen = _controller.game.bfen;
           final existingAssigned = graph.v[bfen]?.assigned;
           if (_engineEvals.isNotEmpty) {
@@ -1573,6 +1666,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
+    final bool parentIsWhite = game.turn == white;
     bool hasNewTerminalAssignment = false;
     for (int i = 0; i < moves.length; i++) {
       final move = moves[i];
@@ -1580,8 +1674,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       game.makeMove(move);
       if (game.gameOver) {
         final score = game.terminalEvaluation;
-        if (score != null && graph.v[b]?.assigned == null) {
-          graph.assign(b, score);
+        final posEval = PositionEval.fromLegacyScore(score);
+        if (posEval != null &&
+            (posEval.result?.isWinFor(parentIsWhite) == true || moves.length == 1) &&
+            graph.v[b]?.assigned == null) {
+          graph.assign(b, posEval);
           hasNewTerminalAssignment = true;
         }
       }
@@ -2137,7 +2234,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _startExploring() async {
     if (!_engineAvailable) return;
-    setState(() => _isExploring = true);
+    setState(() {
+      _isExploring = true;
+      _exploreProgress = 0;
+      _exploreTotal = 0;
+      _exploreNodesEvaluated = 0;
+      _exploreRootHistoryLen = _controller.game.history.length;
+      _exploreStatus = "Analyzing root position...";
+    });
     WakelockPlus.enable();
     print('[explore] Started exploring');
 
@@ -2168,6 +2272,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       if (mounted) {
         setState(() {
           _isExploring = false;
+          _exploreProgress = 0;
+          _exploreTotal = 0;
+          _exploreNodesEvaluated = 0;
+          _exploreStatus = "";
           _update();
         });
       }
@@ -2199,14 +2307,18 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       return;
     }
 
+    final bool parentIsWhite = game.turn == white;
     for (int i = 0; i < moves.length; i++) {
       final move = moves[i];
       final b = childBfens[i];
       game.makeMove(move);
       if (game.gameOver) {
         final score = game.terminalEvaluation;
-        if (score != null && graph.v[b]?.assigned == null) {
-          graph.assign(b, score);
+        final posEval = PositionEval.fromLegacyScore(score);
+        if (posEval != null &&
+            (posEval.result?.isWinFor(parentIsWhite) == true || moves.length == 1) &&
+            graph.v[b]?.assigned == null) {
+          graph.assign(b, posEval);
         }
       }
       game.undo();
@@ -2340,6 +2452,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     setState(() {
       _isExploring = true;
       _isExploring1Ply = true;
+      _exploreProgress = 0;
+      _exploreTotal = 0;
+      _exploreNodesEvaluated = 0;
+      _exploreRootHistoryLen = _controller.game.history.length;
+      _exploreStatus = "Preparing 1-ply exploration...";
     });
     WakelockPlus.enable();
     print('[explore-1ply] Started wide shallow exploration of legal moves');
@@ -2372,6 +2489,10 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         setState(() {
           _isExploring = false;
           _isExploring1Ply = false;
+          _exploreProgress = 0;
+          _exploreTotal = 0;
+          _exploreNodesEvaluated = 0;
+          _exploreStatus = "";
           _update();
         });
       }
@@ -2408,65 +2529,37 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     final tempGame = _controller.game.copy();
 
+    if (mounted) {
+      setState(() {
+        _exploreTotal = indices.length;
+        _exploreProgress = 0;
+        _exploreStatus = "Exploring 1-ply (0 / ${indices.length} moves)";
+      });
+    }
+
     for (final idx in indices) {
       if (!_isExploring || !mounted) break;
 
       final move = moves[idx];
       final san = moveSans[idx];
 
-      // 1. Peek child BFEN and terminal status on copy
-      tempGame.makeMove(move);
-      final childBfen = tempGame.bfen;
-      final isGameOver = tempGame.gameOver;
-      final termEval = tempGame.terminalEvaluation;
-      tempGame.undoMove();
+      try {
+        // 1. Peek child BFEN and terminal status on copy
+        tempGame.makeMove(move);
+        final childBfen = tempGame.bfen;
+        final isGameOver = tempGame.gameOver;
+        final termEval = tempGame.terminalEvaluation;
+        tempGame.undoMove();
 
-      // Ensure graph link exists from root to child
-      graph.addLink(rootBfen, childBfen);
+        // Ensure graph link exists from root to child
+        graph.addLink(rootBfen, childBfen);
 
-      // If game over, assign terminal evaluation directly
-      if (isGameOver) {
-        if (termEval != null && graph.v[childBfen]?.assigned == null) {
-          graph.assign(childBfen, termEval);
-          graph.v[childBfen]?.inDatabase = true;
-          if (_interactiveBacksolving) {
-            if (graph is CachedGraph) {
-              await (graph as CachedGraph).solveBfenAsync(childBfen);
-            } else {
-              graph.solveBfen(childBfen);
-            }
-          }
-        }
-        continue;
-      }
-
-      // Check if child already has an evaluation in graph
-      final existingAssigned = graph.v[childBfen]?.assigned;
-      final existingComputed = graph.v[childBfen]?.computed;
-      if (existingAssigned != null || existingComputed != null) {
-        print('[explore-1ply] Move $san ($childBfen) already evaluated: ${existingAssigned ?? existingComputed}. Skipping.');
-        continue;
-      }
-
-      // 2. Play the move on the board to evaluate with engine
-      print('[explore-1ply] Evaluating unassigned move: $san ($childBfen)');
-      _controller.makeMoveWithNormalNotation(san);
-
-      // Wait for engine evaluation on the resulting position
-      await _waitForEngineStabilization();
-
-      // Assign engine evaluation if available
-      if (graph.v[childBfen]?.assigned == null && _engineEvals.isNotEmpty) {
-        final bestEval = _engineEvals.first;
-        final currentFen = _controller.game.fen;
-        final currentKey = EngineCache.canonicalKey(_variant, currentFen);
-        if (bestEval.fen != null &&
-            EngineCache.canonicalKey(_variant, bestEval.fen!) == currentKey) {
-          final posEval = _engineEvalToPositionEval(
-              bestEval, _controller.game.turn == white);
-          if (posEval != null) {
-            graph.assign(childBfen, posEval);
+        // If game over, assign terminal evaluation directly
+        if (isGameOver) {
+          if (termEval != null && graph.v[childBfen]?.assigned == null) {
+            graph.assign(childBfen, termEval);
             graph.v[childBfen]?.inDatabase = true;
+            _exploreNodesEvaluated++;
             if (_interactiveBacksolving) {
               if (graph is CachedGraph) {
                 await (graph as CachedGraph).solveBfenAsync(childBfen);
@@ -2475,13 +2568,66 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
               }
             }
           }
+          continue;
         }
-      }
 
-      // 3. Undo move to return to root position
-      _controller.undoMove();
-      if (mounted) {
-        setState(_update);
+        // Check if child already has an evaluation in graph
+        final existingAssigned = graph.v[childBfen]?.assigned;
+        final existingComputed = graph.v[childBfen]?.computed;
+        if (existingAssigned != null || existingComputed != null) {
+          print('[explore-1ply] Move $san ($childBfen) already evaluated: ${existingAssigned ?? existingComputed}. Skipping.');
+          continue;
+        }
+
+        // 2. Play the move on the board to evaluate with engine
+        print('[explore-1ply] Evaluating unassigned move: $san ($childBfen)');
+        _controller.makeMoveWithNormalNotation(san);
+        final line = _formatRecentMoves(
+            _controller.game.history.length - _exploreRootHistoryLen);
+        if (mounted) {
+          setState(() {
+            _exploreStatus =
+                "Exploring ${line.isNotEmpty ? line : san}";
+          });
+        }
+
+        // Wait for engine evaluation on the resulting position
+        await _waitForEngineStabilization();
+
+        // Assign engine evaluation if available
+        if (graph.v[childBfen]?.assigned == null && _engineEvals.isNotEmpty) {
+          final bestEval = _engineEvals.first;
+          final currentFen = _controller.game.fen;
+          final currentKey = EngineCache.canonicalKey(_variant, currentFen);
+          if (bestEval.fen != null &&
+              EngineCache.canonicalKey(_variant, bestEval.fen!) == currentKey) {
+            final posEval = _engineEvalToPositionEval(
+                bestEval, _controller.game.turn == white);
+            if (posEval != null) {
+              graph.assign(childBfen, posEval);
+              graph.v[childBfen]?.inDatabase = true;
+              _exploreNodesEvaluated++;
+              if (_interactiveBacksolving) {
+                if (graph is CachedGraph) {
+                  await (graph as CachedGraph).solveBfenAsync(childBfen);
+                } else {
+                  graph.solveBfen(childBfen);
+                }
+              }
+            }
+          }
+        }
+
+        // 3. Undo move to return to root position
+        _controller.undoMove();
+      } finally {
+        _exploreProgress++;
+        if (mounted) {
+          setState(() {
+            _exploreStatus = "Exploring 1-ply ($_exploreProgress / $_exploreTotal moves)";
+            _update();
+          });
+        }
       }
     }
 
@@ -3483,6 +3629,9 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         if (posEval != null) {
           graph.assign(bfen, posEval);
           graph.v[bfen]?.inDatabase = true;
+          if (_interactiveBacksolving) {
+            await _backsolveBfen(bfen);
+          }
         }
       }
     }
@@ -3599,7 +3748,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
         }
 
         int idx = 0;
-        bool sawCycle = false;
         String lastReason = 'no_candidates';
 
         while (idx < candidates.length) {
@@ -3669,9 +3817,6 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           }
 
           lastReason = childResult.reason;
-          if (childResult.reason == 'cycle') {
-            sawCycle = true;
-          }
 
           // Backtrack on cycle:
           // Re-order remaining candidates to prioritize irreversible moves first
@@ -3695,8 +3840,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           break;
         }
 
-        final finalReason = sawCycle ? 'cycle' : lastReason;
-        return (proven: false, reason: finalReason);
+        return (proven: false, reason: lastReason);
       } else {
         // DEFENDER (Black): AND-node. Must refute ALL legal moves.
         final moves = _controller.game.generateMoves();
@@ -3919,6 +4063,41 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             '[explore] All engine moves have been explored from this position. Backing up.');
         return;
       }
+    } else {
+      final rootEvaluatedSans = _getEvaluatedMoveSans();
+      final rootCandidates = <String>{};
+      if (engineWinningMateSan != null) {
+        final norm = _controller.game.normalizeMoveString(engineWinningMateSan);
+        if (!rootEvaluatedSans.contains(engineWinningMateSan) &&
+            !rootEvaluatedSans.contains(norm)) {
+          rootCandidates.add(norm);
+        }
+      } else {
+        for (final e in _engineEvals) {
+          final san = _uciToSan(e.candidateMove);
+          if (san != '—') {
+            final norm = _controller.game.normalizeMoveString(san);
+            if (!rootEvaluatedSans.contains(san) &&
+                !rootEvaluatedSans.contains(norm)) {
+              rootCandidates.add(norm);
+            }
+          }
+        }
+        for (final m in _knownMoves) {
+          if (m.eval == null) {
+            rootCandidates.add(_controller.game.normalizeMoveString(m.move));
+          }
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _exploreTotal = rootCandidates.length;
+          _exploreProgress = 0;
+          _exploreStatus = _exploreTotal > 0
+              ? "Exploring 0 / $_exploreTotal root moves..."
+              : "All root moves already explored";
+        });
+      }
     }
 
     final attemptedMoves = <String>{};
@@ -3995,6 +4174,14 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       print(
           '[explore] Choosing to explore unexplored move: $nextMoveToExplore');
       _controller.makeMoveWithNormalNotation(nextMoveToExplore);
+      final line = _formatRecentMoves(
+          _controller.game.history.length - _exploreRootHistoryLen);
+      if (mounted) {
+        setState(() {
+          _exploreStatus =
+              "Exploring ${line.isNotEmpty ? line : nextMoveToExplore}";
+        });
+      }
 
       final bfen = _controller.game.bfen;
       if (graph is CachedGraph) {
@@ -4022,6 +4209,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
             if (posEval != null) {
               graph.assign(bfen, posEval);
               graph.v[bfen]?.inDatabase = true;
+              _exploreNodesEvaluated++;
               if (_interactiveBacksolving) {
                 if (graph is CachedGraph) {
                   await (graph as CachedGraph).solveBfenAsync(bfen);
@@ -4045,7 +4233,19 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
       print('[explore] Returning to parent position.');
       _controller.undoMove();
-      if (mounted) {
+      if (isRoot) {
+        _exploreProgress++;
+        if (_exploreTotal > 0 && _exploreProgress > _exploreTotal) {
+          _exploreTotal = _exploreProgress;
+        }
+        if (mounted) {
+          setState(() {
+            _exploreStatus =
+                "Completed $_exploreProgress / $_exploreTotal root moves";
+            _update();
+          });
+        }
+      } else if (mounted) {
         setState(_update);
       }
       await _waitForEngineStabilization();
@@ -4574,12 +4774,11 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
     );
   }
 
-  @visibleForTesting
-  String formatMoveHistory() {
-    if (_controller.game.history.isEmpty) return '';
+  List<String> _formatRecentMoveTokens(int count) {
+    if (count <= 0 || _controller.game.history.isEmpty) return const [];
     final game = _controller.game.copy();
     final reversedMoves = <Move>[];
-    while (game.history.isNotEmpty) {
+    for (int i = 0; i < count && game.history.isNotEmpty; i++) {
       final m = game.undoMove();
       if (m == null) break;
       reversedMoves.add(m);
@@ -4600,11 +4799,44 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
       isFirst = false;
       game.makeMove(move);
     }
-    return parts.join(' ');
+    return parts;
+  }
+
+  String _formatRecentMoves(int count) =>
+      _formatRecentMoveTokens(count).join(' ');
+
+  @visibleForTesting
+  String formatMoveHistory() =>
+      _formatRecentMoves(_controller.game.history.length);
+
+  bool get _canNavigateHistory =>
+      !_isExploring &&
+      !_isAnalyzingGame &&
+      !_isExploringHistory &&
+      !_isBatchEvaluating &&
+      !_isLoadingVariant &&
+      !_isPickingFile &&
+      !_isSolving &&
+      !_isMateSolving &&
+      !_isSkippingToLeaf &&
+      !_isCyborgBusy &&
+      !_isCyborgMode;
+
+  void _jumpToHistoryIndex(int targetLength) {
+    if (!_canNavigateHistory) return;
+    if (targetLength < 0 || targetLength >= _controller.game.history.length) {
+      return;
+    }
+    final game = _controller.game.copy();
+    while (game.history.length > targetLength && game.history.isNotEmpty) {
+      game.undoMove();
+    }
+    _controller.setGame(game);
   }
 
   Widget _moveHistoryWidget({double width = 280.0}) {
-    final historyText = formatMoveHistory();
+    final tokens = _formatRecentMoveTokens(_controller.game.history.length);
+    final canNavigate = _canNavigateHistory;
     return SizedBox(
       width: width,
       child: InputDecorator(
@@ -4612,7 +4844,7 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
           labelText: 'Move History',
           border: const OutlineInputBorder(),
           contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          suffixIcon: historyText.isNotEmpty
+          suffixIcon: tokens.isNotEmpty
               ? IconButton(
                   icon: const Icon(Icons.copy, size: 18),
                   tooltip: 'Copy move history',
@@ -4620,14 +4852,51 @@ class HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 )
               : null,
         ),
-        child: Text(
-          historyText.isEmpty ? '—' : historyText,
-          key: const ValueKey('move-history-text'),
-          style: TextStyle(
-            fontSize: historyText.isEmpty ? 20 : 16,
-            height: historyText.isEmpty ? null : 1.4,
-          ),
-        ),
+        child: tokens.isEmpty
+            ? const Text(
+                '—',
+                key: ValueKey('move-history-text'),
+                style: TextStyle(fontSize: 20),
+              )
+            : Wrap(
+                key: const ValueKey('move-history-text'),
+                spacing: 4,
+                runSpacing: 2,
+                children: [
+                  for (int i = 0; i < tokens.length; i++)
+                    Builder(
+                      builder: (context) {
+                        final isCurrent = i == tokens.length - 1;
+                        final canJump = canNavigate && !isCurrent;
+                        final textWidget = Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 2,
+                            vertical: 1,
+                          ),
+                          child: Text(
+                            tokens[i],
+                            style: TextStyle(
+                              fontSize: 16,
+                              height: 1.3,
+                              fontWeight: isCurrent
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        );
+                        if (!canJump) return textWidget;
+                        return Tooltip(
+                          message: 'Return to after ${tokens[i]}',
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(4),
+                            onTap: () => _jumpToHistoryIndex(i + 1),
+                            child: textWidget,
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
       ),
     );
   }

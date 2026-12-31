@@ -196,10 +196,14 @@ class Graph {
   PositionEval adjustChildEval(Vertex pos, String linkBfen, PositionEval childEval) {
     int? newDtw = childEval.dtw != null ? childEval.dtw! + 1 : null;
 
+    int? newUnprovenDtw = childEval.unprovenDtw != null ? childEval.unprovenDtw! + 1 : null;
+
     return PositionEval(
       result: childEval.result,
       dtw: newDtw,
       cp: childEval.result == GameResult.draw ? 0 : childEval.cp,
+      unprovenResult: childEval.unprovenResult,
+      unprovenDtw: newUnprovenDtw,
     );
   }
 

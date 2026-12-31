@@ -6,7 +6,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Future<void> main(List<String> args) async {
   sqfliteFfiInit();
-  final dbPath = args.isNotEmpty ? args.first : 'data/Atomic.db';
+  final dbPath = args.isNotEmpty ? args.first : 'data/databases/Atomic.db';
   final file = File(dbPath).absolute;
   if (!file.existsSync()) {
     print('Database file not found: ${file.path}');

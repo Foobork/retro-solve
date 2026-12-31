@@ -133,10 +133,10 @@ void main(List<String> args) async {
       await migrateDatabase(path);
     }
   } else {
-    // Default to migrating all databases in data/
-    final dataDir = Directory('data');
+    // Default to migrating all databases in data/databases/
+    final dataDir = Directory('data/databases');
     if (!dataDir.existsSync()) {
-      print('data directory not found.');
+      print('data/databases directory not found.');
       return;
     }
     final dbFiles = dataDir

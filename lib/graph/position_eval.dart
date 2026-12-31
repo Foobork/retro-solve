@@ -37,19 +37,27 @@ enum GameResult {
 /// - [result]: Definite game-theoretic outcome ([GameResult.whiteWins], [GameResult.blackWins], [GameResult.draw]).
 /// - [dtw]: Exact Distance to Win in plies (terminal mate distance / DTM).
 /// - [cp]: Heuristic evaluation in centipawns from White's perspective.
+/// - [unprovenResult]: Heuristic/unproven mate outcome when all explored defender moves lose
+///   but unexplored moves remain (never treated as a proven [result]).
+/// - [unprovenDtw]: Estimated Distance to Win in plies for [unprovenResult].
 class PositionEval {
   final GameResult? result;
   final int? dtw;
   final int? cp;
+  final GameResult? unprovenResult;
+  final int? unprovenDtw;
 
   const PositionEval({
     this.result,
     this.dtw,
     this.cp,
+    this.unprovenResult,
+    this.unprovenDtw,
   });
 
   bool get isDecisive => result != null;
   bool get isMate => dtw != null;
+  bool get isUnprovenMate => result == null && unprovenResult != null;
 
   /// Inverts the evaluation to the opposite perspective if needed.
   PositionEval get inverted => PositionEval(
@@ -58,6 +66,12 @@ class PositionEval {
             : (result == GameResult.blackWins ? GameResult.whiteWins : result),
         dtw: dtw,
         cp: cp != null ? -cp! : null,
+        unprovenResult: unprovenResult == GameResult.whiteWins
+            ? GameResult.blackWins
+            : (unprovenResult == GameResult.blackWins
+                ? GameResult.whiteWins
+                : unprovenResult),
+        unprovenDtw: unprovenDtw,
       );
 
   /// Converts this structured evaluation to a legacy floating-point score,
@@ -118,6 +132,21 @@ class PositionEval {
       return '$sign' 'Mate';
     }
 
+    if (unprovenResult != null) {
+      final sign = unprovenResult == GameResult.whiteWins ? '+' : '-';
+      if (unprovenDtw != null) {
+        final int moves;
+        if (isMove) {
+          final totalPlies = 1 + unprovenDtw!;
+          moves = (totalPlies + 1) ~/ 2;
+        } else {
+          moves = unprovenDtw == 0 ? 0 : (unprovenDtw! + 1) ~/ 2;
+        }
+        return '~$sign' 'M$moves';
+      }
+      return '~$sign' 'Mate';
+    }
+
     if (cp != null) {
       final pawns = cp! / 100.0;
       return pawns > 0 ? '+${pawns.toStringAsFixed(2)}' : pawns.toStringAsFixed(2);
@@ -172,6 +201,27 @@ class PositionEval {
       return 0;
     }
 
+    // Unproven wins for the active side rank above non-decisive scores and below proven wins
+    final aUnprovenWins = a.result == null && a.unprovenResult == targetWin;
+    final bUnprovenWins = b.result == null && b.unprovenResult == targetWin;
+    if (aUnprovenWins != bUnprovenWins) {
+      return aUnprovenWins ? -1 : 1;
+    }
+    if (aUnprovenWins && bUnprovenWins) {
+      if (a.unprovenDtw != null && b.unprovenDtw != null) {
+        final cmp = a.unprovenDtw!.compareTo(b.unprovenDtw!);
+        if (cmp != 0) return cmp;
+      } else if (a.unprovenDtw != null && b.unprovenDtw == null) {
+        return -1;
+      } else if (a.unprovenDtw == null && b.unprovenDtw != null) {
+        return 1;
+      }
+      if (a.cp != null && b.cp != null) {
+        return whiteToMove ? b.cp!.compareTo(a.cp!) : a.cp!.compareTo(b.cp!);
+      }
+      return 0;
+    }
+
     final aLoses = a.result == targetLoss;
     final bLoses = b.result == targetLoss;
     if (aLoses != bLoses) {
@@ -190,6 +240,27 @@ class PositionEval {
         return -1;
       }
 
+      if (a.cp != null && b.cp != null) {
+        return whiteToMove ? b.cp!.compareTo(a.cp!) : a.cp!.compareTo(b.cp!);
+      }
+      return 0;
+    }
+
+    // Unproven losses for the active side rank below finite heuristic scores and above proven losses
+    final aUnprovenLoses = a.result == null && a.unprovenResult == targetLoss;
+    final bUnprovenLoses = b.result == null && b.unprovenResult == targetLoss;
+    if (aUnprovenLoses != bUnprovenLoses) {
+      return aUnprovenLoses ? 1 : -1;
+    }
+    if (aUnprovenLoses && bUnprovenLoses) {
+      if (a.unprovenDtw != null && b.unprovenDtw != null) {
+        final cmp = b.unprovenDtw!.compareTo(a.unprovenDtw!);
+        if (cmp != 0) return cmp;
+      } else if (a.unprovenDtw != null && b.unprovenDtw == null) {
+        return 1;
+      } else if (a.unprovenDtw == null && b.unprovenDtw != null) {
+        return -1;
+      }
       if (a.cp != null && b.cp != null) {
         return whiteToMove ? b.cp!.compareTo(a.cp!) : a.cp!.compareTo(b.cp!);
       }
@@ -234,12 +305,14 @@ class PositionEval {
           runtimeType == other.runtimeType &&
           result == other.result &&
           dtw == other.dtw &&
-          cp == other.cp;
+          cp == other.cp &&
+          unprovenResult == other.unprovenResult &&
+          unprovenDtw == other.unprovenDtw;
 
   @override
-  int get hashCode => Object.hash(result, dtw, cp);
+  int get hashCode => Object.hash(result, dtw, cp, unprovenResult, unprovenDtw);
 
   @override
   String toString() =>
-      'PositionEval(result: $result, dtw: $dtw, cp: $cp)';
+      'PositionEval(result: $result, dtw: $dtw, cp: $cp, unprovenResult: $unprovenResult, unprovenDtw: $unprovenDtw)';
 }

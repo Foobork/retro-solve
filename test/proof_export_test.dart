@@ -34,7 +34,7 @@ class _TestNode {
 
 void main() {
   test('Nf3_17_blunders.proof conforms to Watkins proof tree binary specification', () async {
-    const proofPath = 'data/Nf3_17_blunders.proof';
+    const proofPath = 'data/proofs/Nf3_17_blunders.proof';
     final file = File(proofPath);
     expect(file.existsSync(), isTrue);
 

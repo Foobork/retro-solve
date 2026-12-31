@@ -419,8 +419,13 @@ class DatabaseService {
             update.assigned?.result?.value,
             update.assigned?.dtw,
             update.assigned?.cp,
-            update.computed?.result?.value,
-            update.computed?.dtw,
+            update.computed?.result?.value ??
+                (update.computed?.unprovenResult == GameResult.whiteWins
+                    ? 2
+                    : (update.computed?.unprovenResult == GameResult.blackWins
+                        ? -2
+                        : null)),
+            update.computed?.dtw ?? update.computed?.unprovenDtw,
             update.computed?.cp,
           ]);
         }
@@ -505,8 +510,13 @@ class DatabaseService {
         'assigned_result': pending.assigned?.result?.value,
         'assigned_dtw': pending.assigned?.dtw,
         'assigned_cp': pending.assigned?.cp,
-        'computed_result': pending.computed?.result?.value,
-        'computed_dtw': pending.computed?.dtw,
+        'computed_result': pending.computed?.result?.value ??
+            (pending.computed?.unprovenResult == GameResult.whiteWins
+                ? 2
+                : (pending.computed?.unprovenResult == GameResult.blackWins
+                    ? -2
+                    : null)),
+        'computed_dtw': pending.computed?.dtw ?? pending.computed?.unprovenDtw,
         'computed_cp': pending.computed?.cp,
       };
     }
@@ -532,8 +542,13 @@ class DatabaseService {
           'assigned_result': pending.assigned?.result?.value,
           'assigned_dtw': pending.assigned?.dtw,
           'assigned_cp': pending.assigned?.cp,
-          'computed_result': pending.computed?.result?.value,
-          'computed_dtw': pending.computed?.dtw,
+          'computed_result': pending.computed?.result?.value ??
+              (pending.computed?.unprovenResult == GameResult.whiteWins
+                  ? 2
+                  : (pending.computed?.unprovenResult == GameResult.blackWins
+                      ? -2
+                      : null)),
+          'computed_dtw': pending.computed?.dtw ?? pending.computed?.unprovenDtw,
           'computed_cp': pending.computed?.cp,
         };
       } else {
@@ -600,6 +615,14 @@ class DatabaseService {
         return PositionEval.fromLegacyScore(row[prefix] as double?);
       }
       return null;
+    }
+    if (resVal == 2 || resVal == -2) {
+      return PositionEval(
+        cp: cp,
+        unprovenResult:
+            resVal == 2 ? GameResult.whiteWins : GameResult.blackWins,
+        unprovenDtw: dtw,
+      );
     }
     return PositionEval(
       result: GameResult.fromInt(resVal),

@@ -102,6 +102,15 @@ void main() {
       expect(const PositionEval(cp: -80).format(), equals('-0.80'));
       expect(const PositionEval().format(), equals('—'));
     });
+
+    test('formats unproven mates with tilde prefix', () {
+      const uWin = PositionEval(unprovenResult: GameResult.whiteWins, unprovenDtw: 5);
+      expect(uWin.format(), equals('~+M3'));
+      expect(uWin.format(isMove: true), equals('~+M3'));
+
+      const uLoss = PositionEval(unprovenResult: GameResult.blackWins);
+      expect(uLoss.format(), equals('~-Mate'));
+    });
   });
 
   group('PositionEval.compare (Move Ordering)', () {

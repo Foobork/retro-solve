@@ -660,23 +660,35 @@ void main() {
 
     state.controller.makeMoveWithNormalNotation('e4');
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(historyFinder).data, equals('1. e4'));
+    expect(state.formatMoveHistory(), equals('1. e4'));
+    expect(find.descendant(of: historyFinder, matching: find.text('1. e4')), findsOneWidget);
     expect(tester.getRect(historyBoxFinder).top, equals(initialHistoryTop));
 
     state.controller.makeMoveWithNormalNotation('e5');
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(historyFinder).data, equals('1. e4 e5'));
+    expect(state.formatMoveHistory(), equals('1. e4 e5'));
+    expect(find.descendant(of: historyFinder, matching: find.text('e5')), findsOneWidget);
     expect(tester.getRect(historyBoxFinder).top, equals(initialHistoryTop));
 
     state.controller.makeMoveWithNormalNotation('Nf3');
     state.controller.makeMoveWithNormalNotation('Nc6');
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(historyFinder).data, equals('1. e4 e5 2. Nf3 Nc6'));
+    expect(state.formatMoveHistory(), equals('1. e4 e5 2. Nf3 Nc6'));
+    expect(find.descendant(of: historyFinder, matching: find.text('2. Nf3')), findsOneWidget);
+    expect(find.descendant(of: historyFinder, matching: find.text('Nc6')), findsOneWidget);
     expect(tester.getRect(historyBoxFinder).top, equals(initialHistoryTop));
 
     state.controller.undoMove();
     await tester.pumpAndSettle();
-    expect(tester.widget<Text>(historyFinder).data, equals('1. e4 e5 2. Nf3'));
+    expect(state.formatMoveHistory(), equals('1. e4 e5 2. Nf3'));
+    expect(find.descendant(of: historyFinder, matching: find.text('2. Nf3')), findsOneWidget);
+    expect(tester.getRect(historyBoxFinder).top, equals(initialHistoryTop));
+
+    // Clicking an earlier move in the move history returns to that position
+    await tester.tap(find.descendant(of: historyFinder, matching: find.text('1. e4')));
+    await tester.pumpAndSettle();
+    expect(state.formatMoveHistory(), equals('1. e4'));
+    expect(state.controller.game.history.length, equals(1));
     expect(tester.getRect(historyBoxFinder).top, equals(initialHistoryTop));
 
     state.controller.resetBoard();

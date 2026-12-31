@@ -343,8 +343,8 @@ def persist_to_sqlite(db_path: str, positions, edges, computed):
     print("Successfully committed proof tree to database.")
 
 def main():
-    db_path = os.path.join('data', 'Atomic.db')
-    proof_path = os.path.join('data', 'Nf3_17_blunders.proof')
+    db_path = os.path.join('data', 'databases', 'Atomic.db')
+    proof_path = os.path.join('data', 'proofs', 'Nf3_17_blunders.proof')
 
     print("=== PROVING THE 17 BLUNDERS AFTER 1. Nf3 IN ATOMIC CHESS ===")
     positions, edges, blunder_bfens, ply1_bfen, proof_root = build_proof_tree()

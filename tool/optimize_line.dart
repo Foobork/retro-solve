@@ -22,7 +22,7 @@ int countPieces(String bfen) {
 
 Future<void> main(List<String> args) async {
   final movesArg = args.isNotEmpty ? args[0] : 'e3,c5';
-  final dbPathArg = args.length > 1 ? args[1] : 'data/Antichess.db';
+  final dbPathArg = args.length > 1 ? args[1] : 'data/databases/Antichess.db';
   final maxRounds = args.length > 2 ? int.parse(args[2]) : 50;
 
   final dbPath = resolvePlatformDbPath(dbPathArg);

@@ -40,6 +40,8 @@ class CsrGraphSolver {
     if (val == 1) return 1; // whiteWins
     if (val == 0) return 2; // draw
     if (val == -1) return 3; // blackWins
+    if (val == 2) return 4; // unproven whiteWins
+    if (val == -2) return 5; // unproven blackWins
     return 0;
   }
 
@@ -47,6 +49,8 @@ class CsrGraphSolver {
     if (code == 1) return 1;
     if (code == 2) return 0;
     if (code == 3) return -1;
+    if (code == 4) return 2;
+    if (code == 5) return -2;
     return null;
   }
 
@@ -433,6 +437,8 @@ class CsrGraphSolver {
 
         final targetWin = isWhite ? 1 : 3;
         final targetLoss = isWhite ? 3 : 1;
+        final targetUnprovenWin = isWhite ? 4 : 5;
+        final targetUnprovenLoss = isWhite ? 5 : 4;
 
         int winningCount = 0;
         int minWinDtw = 999999;
@@ -440,6 +446,13 @@ class CsrGraphSolver {
         int losingCount = 0;
         int maxLoseDtw = -1;
         bool hasNullLoseDtw = false;
+
+        bool hasUnprovenWin = false;
+        int minUnprovenWinDtw = 999999;
+
+        int unprovenLosingCount = 0;
+        int maxUnprovenLoseDtw = -1;
+        bool hasNullUnprovenLoseDtw = false;
 
         int bestNonDecisiveCp = kNullCp;
         bool hasDraw = false;
@@ -474,6 +487,23 @@ class CsrGraphSolver {
               if (isWhite ? 0 > bestNonDecisiveCp : 0 < bestNonDecisiveCp) {
                 bestNonDecisiveCp = 0;
               }
+            }
+          } else if (childRes == targetUnprovenWin) {
+            hasUnprovenWin = true;
+            final rawDtw = computedDtw[child];
+            final candDtw = (rawDtw >= 0) ? rawDtw + 1 : -1;
+            if (candDtw >= 0 && candDtw < minUnprovenWinDtw) {
+              minUnprovenWinDtw = candDtw;
+            }
+          } else if (childRes == targetUnprovenLoss) {
+            unprovenLosingCount++;
+            final rawDtw = computedDtw[child];
+            final candDtw = (rawDtw >= 0) ? rawDtw + 1 : -1;
+            if (candDtw < 0) {
+              hasNullUnprovenLoseDtw = true;
+              maxUnprovenLoseDtw = -1;
+            } else if (!hasNullUnprovenLoseDtw && candDtw > maxUnprovenLoseDtw) {
+              maxUnprovenLoseDtw = candDtw;
             }
           } else if (childCp != kNullCp) {
             if (bestNonDecisiveCp == kNullCp) {
@@ -519,14 +549,35 @@ class CsrGraphSolver {
           hasBest = true;
         } else {
           // 4. Position is undecided / unproven
-          if (bestNonDecisiveCp != kNullCp) {
+          if (assignedRes[node] != 0) {
+            bestRes = assignedRes[node];
+            bestDtw = assignedDtw[node];
+            bestCp = assignedCp[node];
+            hasBest = true;
+          } else if (hasUnprovenWin) {
+            bestRes = targetUnprovenWin;
+            bestDtw = minUnprovenWinDtw == 999999 ? -1 : minUnprovenWinDtw;
+            bestCp = kNullCp;
+            hasBest = true;
+          } else if (bestNonDecisiveCp != kNullCp) {
             bestRes = 0;
             bestDtw = -1;
             bestCp = bestNonDecisiveCp;
             hasBest = true;
-          } else if (assignedRes[node] != 0 || assignedCp[node] != kNullCp) {
-            bestRes = assignedRes[node];
-            bestDtw = assignedDtw[node];
+          } else if (losingCount > 0 || unprovenLosingCount > 0) {
+            bestRes = targetUnprovenLoss;
+            final bool anyNullDtw = (losingCount > 0 && hasNullLoseDtw) ||
+                (unprovenLosingCount > 0 && hasNullUnprovenLoseDtw);
+            final int maxCombined = max(
+              losingCount > 0 ? maxLoseDtw : -1,
+              unprovenLosingCount > 0 ? maxUnprovenLoseDtw : -1,
+            );
+            bestDtw = (anyNullDtw || maxCombined < 0) ? -1 : maxCombined;
+            bestCp = assignedCp[node];
+            hasBest = true;
+          } else if (assignedCp[node] != kNullCp) {
+            bestRes = 0;
+            bestDtw = -1;
             bestCp = assignedCp[node];
             hasBest = true;
           }

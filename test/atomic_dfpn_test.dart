@@ -32,7 +32,7 @@ void main() {
 
   group('Atomic Proof-Number Subtree Tests', () {
     test('Existing 17 blunders proof file conforms to Watkins specification', () async {
-      const proofPath = 'data/Nf3_17_blunders.proof';
+      const proofPath = 'data/proofs/Nf3_17_blunders.proof';
       final file = File(proofPath);
       expect(file.existsSync(), isTrue);
 

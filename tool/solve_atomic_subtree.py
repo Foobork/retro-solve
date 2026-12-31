@@ -10,7 +10,7 @@ Features:
 - Fairy-Stockfish NNUE candidate move ordering
 - Out-of-core persistence into SQLite (Atomic.db v6) with pause/resume support
 - Graceful signal handling (SIGINT, SIGTERM) and configurable time limits
-- Real-time telemetry and JSON checkpointing (data/solve_status.json)
+- Real-time telemetry and JSON checkpointing (data/runs/atomic/solve_status.json)
 - Minimal winning DAG extraction, Watkins binary .proof export, and standalone verifier
 """
 
@@ -106,11 +106,11 @@ class TTEntry:
 class AtomicProofSearcher:
     def __init__(
         self,
-        db_path: Optional[str] = "data/Atomic.db",
+        db_path: Optional[str] = "data/databases/Atomic.db",
         tb_dir: Optional[str] = "data/tablebases/atomic",
         engine_binary: Optional[str] = None,
         engine_depth: int = 8,
-        status_file: Optional[str] = "data/solve_status.json",
+        status_file: Optional[str] = "data/runs/atomic/solve_status.json",
         max_nodes: int = 0,
         timeout_seconds: float = 0,
     ):
@@ -1110,15 +1110,15 @@ def main():
     parser = argparse.ArgumentParser(description="Atomic Chess Subtree Proof-Number Solver (1@df-pn)")
     parser.add_argument("--line", type=str, default="g1f3 d7d6", help="UCI move line from initial position (e.g. 'g1f3 d7d6')")
     parser.add_argument("--fen", type=str, default=None, help="Direct FEN string to solve (overrides --line)")
-    parser.add_argument("--db", type=str, default="data/Atomic.db", help="Path to SQLite database")
+    parser.add_argument("--db", type=str, default="data/databases/Atomic.db", help="Path to SQLite database")
     parser.add_argument("--tb-dir", type=str, default="data/tablebases/atomic", help="Path to Syzygy tablebases")
     parser.add_argument("--engine-binary", type=str, default="fairy-stockfish_x86-64-modern.exe", help="Path to Fairy-Stockfish executable")
     parser.add_argument("--engine-depth", type=int, default=8, help="Depth for engine move ordering (0 to disable)")
     parser.add_argument("--timeout-seconds", type=float, default=0, help="Search timeout in seconds (0 for none)")
     parser.add_argument("--timeout-minutes", type=float, default=0, help="Search timeout in minutes")
     parser.add_argument("--max-nodes", type=int, default=0, help="Maximum nodes to expand (0 for none)")
-    parser.add_argument("--status-file", type=str, default="data/solve_status.json", help="Path to write JSON checkpoint")
-    parser.add_argument("--proof-out", type=str, default="data/atomic_subtree.proof", help="Output path for binary .proof")
+    parser.add_argument("--status-file", type=str, default="data/runs/atomic/solve_status.json", help="Path to write JSON checkpoint")
+    parser.add_argument("--proof-out", type=str, default="data/proofs/atomic_subtree.proof", help="Output path for binary .proof")
     parser.add_argument("--resume", action="store_true", help="Resume from existing SQLite database states")
     parser.add_argument("--verify", action="store_true", help="Run independent verification on exported proof")
     args = parser.parse_args()

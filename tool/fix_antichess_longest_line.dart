@@ -6,7 +6,7 @@ import 'package:retro_solve/graph/position_eval.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Future<void> main(List<String> args) async {
-  final dbPath = args.isNotEmpty ? args[0] : 'data/Antichess.db';
+  final dbPath = args.isNotEmpty ? args[0] : 'data/databases/Antichess.db';
   final dbFile = File(dbPath).absolute;
   if (!dbFile.existsSync()) {
     print('Database not found: ${dbFile.path}');

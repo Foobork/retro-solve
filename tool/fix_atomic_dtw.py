@@ -91,5 +91,5 @@ def fix_database(db_path: str):
     print("Database fix completed.")
 
 if __name__ == '__main__':
-    for p in ['data/Atomic.db', '.dart_tool/sqflite_common_ffi/databases/Atomic.db']:
+    for p in ['data/databases/Atomic.db', '.dart_tool/sqflite_common_ffi/databases/Atomic.db']:
         fix_database(p)

@@ -77,8 +77,12 @@ jobs:
           CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          FOLDER_ID: ${{ secrets.GDRIVE_CHESS_FOLDER_ID }}
         run: |
+          if [ -z "${FOLDER_ID:-}" ]; then
+            echo "ERROR: GDRIVE_CHESS_FOLDER_ID secret is not set (should be the Drive folder ID for My Drive/Chess)."
+            exit 1
+          fi
           cat <<'HELPER' > /tmp/refresh_rclone_token.sh
           #!/usr/bin/env bash
           set -euo pipefail
@@ -159,23 +163,24 @@ jobs:
           curl -fsSL -o fairy-stockfish https://github.com/Foobork/fairy-stockfish-egtb/releases/download/latest/fairySF_egtb_linux_x86-64-v3
           chmod +x fairy-stockfish
           printf "uci\nquit\n" | ./fairy-stockfish | head -n 3
-          if [ ! -f atomic-2cf13ff256cc.nnue ]; then
-            curl -fsSL -o atomic-2cf13ff256cc.nnue https://github.com/fairy-stockfish/nnue-nets/releases/download/atomic-2cf13ff256cc/atomic-2cf13ff256cc.nnue || \
-            curl -fsSL -o atomic-2cf13ff256cc.nnue "${HF_TB_BASE_URL}/atomic-2cf13ff256cc.nnue" || true
+          mkdir -p data/nnue
+          if [ ! -f data/nnue/atomic-2cf13ff256cc.nnue ]; then
+            curl -fsSL -o data/nnue/atomic-2cf13ff256cc.nnue https://github.com/fairy-stockfish/nnue-nets/releases/download/atomic-2cf13ff256cc/atomic-2cf13ff256cc.nnue || \
+            curl -fsSL -o data/nnue/atomic-2cf13ff256cc.nnue "${HF_TB_BASE_URL}/atomic-2cf13ff256cc.nnue" || true
           fi
 
       - name: Pull Atomic Database from Google Drive
         env:
           DB_NAME: ${{ github.event.inputs.gdrive_db_name }}
         run: |
-          mkdir -p data
-          echo "Checking Google Drive for ${DB_NAME}..."
-          if rclone lsf "gdrive:${DB_NAME}" | grep -q .; then
-            rclone copyto "gdrive:${DB_NAME}" "data/Atomic.db" --progress --stats 15s
-            ls -lh data/Atomic.db
+          mkdir -p data/databases data/runs/atomic
+          echo "Checking Google Drive for databases/${DB_NAME}..."
+          if rclone lsf "gdrive:databases/${DB_NAME}" | grep -q .; then
+            rclone copyto "gdrive:databases/${DB_NAME}" "data/databases/Atomic.db" --progress --stats 15s
+            ls -lh data/databases/Atomic.db
           else
-            echo "No existing ${DB_NAME} found on Google Drive; initializing fresh DB schema."
-            sqlite3 data/Atomic.db "
+            echo "No existing databases/${DB_NAME} found on Google Drive; initializing fresh DB schema."
+            sqlite3 data/databases/Atomic.db "
               PRAGMA journal_mode = WAL;
               CREATE TABLE IF NOT EXISTS positions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -207,46 +212,46 @@ jobs:
           CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          FOLDER_ID: ${{ secrets.GDRIVE_CHESS_FOLDER_ID }}
         run: |
           set -o pipefail
           THREADS=$(nproc)
           echo "Running solve_best_first.py with ${THREADS} threads..."
 
           if [ "${DB_NAME:-Atomic.db}" = "Atomic.db" ]; then
-            STATUS_REMOTE="best_first_status.json"
-            LOG_REMOTE="solver_tail.log"
+            STATUS_REMOTE="runs/atomic/best_first_status.json"
+            LOG_REMOTE="runs/atomic/solver_tail.log"
           else
             STEM="${DB_NAME%.db}"
-            STATUS_REMOTE="${STEM}_status.json"
-            LOG_REMOTE="${STEM}_tail.log"
+            STATUS_REMOTE="runs/atomic/${STEM}_status.json"
+            LOG_REMOTE="runs/atomic/${STEM}_tail.log"
           fi
 
           upload_heartbeat() {
             local ok=0
-            if [ -f data/best_first_status.json ]; then
-              cp -f data/best_first_status.json data/best_first_status.live.json 2>/dev/null || true
-              rclone copyto "data/best_first_status.live.json" "gdrive:${STATUS_REMOTE}" --quiet || ok=1
+            if [ -f data/runs/atomic/best_first_status.json ]; then
+              cp -f data/runs/atomic/best_first_status.json data/runs/atomic/best_first_status.live.json 2>/dev/null || true
+              rclone copyto "data/runs/atomic/best_first_status.live.json" "gdrive:${STATUS_REMOTE}" --quiet || ok=1
             fi
-            if [ -f data/solver.log ]; then
-              tail -n 200 data/solver.log > data/solver_tail.log 2>/dev/null || true
-              rclone copyto "data/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || ok=1
+            if [ -f data/runs/atomic/solver.log ]; then
+              tail -n 200 data/runs/atomic/solver.log > data/runs/atomic/solver_tail.log 2>/dev/null || true
+              rclone copyto "data/runs/atomic/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || ok=1
             fi
             if [ "$ok" -ne 0 ]; then
               /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
-              [ -f data/best_first_status.live.json ] && rclone copyto "data/best_first_status.live.json" "gdrive:${STATUS_REMOTE}" --quiet || true
-              [ -f data/solver_tail.log ] && rclone copyto "data/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || true
+              [ -f data/runs/atomic/best_first_status.live.json ] && rclone copyto "data/runs/atomic/best_first_status.live.json" "gdrive:${STATUS_REMOTE}" --quiet || true
+              [ -f data/runs/atomic/solver_tail.log ] && rclone copyto "data/runs/atomic/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || true
             fi
           }
 
           upload_db_checkpoint() {
-            if [ ! -f data/Atomic.db ]; then
+            if [ ! -f data/databases/Atomic.db ]; then
               return 0
             fi
-            local snap="data/Atomic.checkpoint.db"
+            local snap="data/databases/Atomic.checkpoint.db"
             rm -f "$snap"
             echo "[checkpoint] Creating SQLite online backup snapshot..."
-            if ! sqlite3 -cmd ".timeout 30000" data/Atomic.db ".backup '${snap}'"; then
+            if ! sqlite3 -cmd ".timeout 30000" data/databases/Atomic.db ".backup '${snap}'"; then
               echo "[checkpoint] WARNING: SQLite backup failed; skipping this hourly upload."
               rm -f "$snap"
               return 0
@@ -257,11 +262,11 @@ jobs:
               return 0
             fi
             /tmp/refresh_rclone_token.sh >/dev/null 2>&1 || true
-            echo "[checkpoint] Uploading 2h snapshot to gdrive:${DB_NAME}..."
-            if ! rclone copyto "$snap" "gdrive:${DB_NAME}" --drive-chunk-size 128M --quiet; then
+            echo "[checkpoint] Uploading 2h snapshot to gdrive:databases/${DB_NAME}..."
+            if ! rclone copyto "$snap" "gdrive:databases/${DB_NAME}" --drive-chunk-size 128M --quiet; then
               echo "[checkpoint] WARNING: 2h upload failed; skipping retry to avoid 429 rate-limit."
             else
-              echo "[checkpoint] 2h upload to gdrive:${DB_NAME} completed."
+              echo "[checkpoint] 2h upload to gdrive:databases/${DB_NAME} completed."
             fi
             rm -f "$snap"
           }
@@ -280,22 +285,22 @@ jobs:
             done
           ) &
           HEARTBEAT_PID=$!
-          trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true; wait "$HEARTBEAT_PID" 2>/dev/null || true; rm -f data/Atomic.checkpoint.db' EXIT
+          trap 'kill "$HEARTBEAT_PID" 2>/dev/null || true; wait "$HEARTBEAT_PID" 2>/dev/null || true; rm -f data/databases/Atomic.checkpoint.db' EXIT
 
           python3 -u tool/solve_best_first.py \
             --line "${{ github.event.inputs.target_line }}" \
-            --db "data/Atomic.db" \
+            --db "data/databases/Atomic.db" \
             --backup-db "" \
             --tb-dir "data/tablebases/atomic" \
             --tb-remote-url "${HF_TB_BASE_URL}" \
             --engine "./fairy-stockfish" \
-            --nnue "atomic-2cf13ff256cc.nnue" \
+            --nnue "data/nnue/atomic-2cf13ff256cc.nnue" \
             --depth "${{ github.event.inputs.engine_depth }}" \
             --min-win-cp "${{ github.event.inputs.min_win_cp }}" \
             --max-depth "${{ github.event.inputs.max_depth }}" \
             --timeout-minutes "${{ github.event.inputs.timeout_minutes }}" \
             --threads "${THREADS}" \
-            --status-file "data/best_first_status.json" 2>&1 | tee data/solver.log
+            --status-file "data/runs/atomic/best_first_status.json" 2>&1 | tee data/runs/atomic/solver.log
 
       - name: Checkpoint WAL & Push Atomic Database to Google Drive
         id: push-db
@@ -305,59 +310,59 @@ jobs:
           CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
           CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
-          FOLDER_ID: ${{ secrets.GDRIVE_FOLDER_ID }}
+          FOLDER_ID: ${{ secrets.GDRIVE_CHESS_FOLDER_ID }}
         run: |
-          if [ ! -f data/Atomic.db ]; then
-            echo "data/Atomic.db not found; skipping upload."
+          if [ ! -f data/databases/Atomic.db ]; then
+            echo "data/databases/Atomic.db not found; skipping upload."
             exit 1
           fi
-          sqlite3 data/Atomic.db "PRAGMA wal_checkpoint(TRUNCATE);" || true
-          ls -lh data/Atomic.db
+          sqlite3 data/databases/Atomic.db "PRAGMA wal_checkpoint(TRUNCATE);" || true
+          ls -lh data/databases/Atomic.db
 
           if [ "${DB_NAME:-Atomic.db}" = "Atomic.db" ]; then
-            STATUS_REMOTE="best_first_status.json"
-            LOG_REMOTE="solver_tail.log"
+            STATUS_REMOTE="runs/atomic/best_first_status.json"
+            LOG_REMOTE="runs/atomic/solver_tail.log"
           else
             STEM="${DB_NAME%.db}"
-            STATUS_REMOTE="${STEM}_status.json"
-            LOG_REMOTE="${STEM}_tail.log"
+            STATUS_REMOTE="runs/atomic/${STEM}_status.json"
+            LOG_REMOTE="runs/atomic/${STEM}_tail.log"
           fi
 
           # Refresh OAuth token right before upload; on failure, re-refresh and retry once
           /tmp/refresh_rclone_token.sh
-          echo "Uploading data/Atomic.db to gdrive:${DB_NAME}..."
-          if ! rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --drive-chunk-size 128M --progress --stats 15s; then
+          echo "Uploading data/databases/Atomic.db to gdrive:databases/${DB_NAME}..."
+          if ! rclone copyto "data/databases/Atomic.db" "gdrive:databases/${DB_NAME}" --drive-chunk-size 128M --progress --stats 15s; then
             echo "Upload failed; refreshing OAuth token and retrying once..."
             /tmp/refresh_rclone_token.sh
-            rclone copyto "data/Atomic.db" "gdrive:${DB_NAME}" --drive-chunk-size 128M --progress --stats 15s
+            rclone copyto "data/databases/Atomic.db" "gdrive:databases/${DB_NAME}" --drive-chunk-size 128M --progress --stats 15s
           fi
 
           # Push final status and log tail snapshots
-          if [ -f data/best_first_status.json ]; then
-            rclone copyto "data/best_first_status.json" "gdrive:${STATUS_REMOTE}" --quiet || true
+          if [ -f data/runs/atomic/best_first_status.json ]; then
+            rclone copyto "data/runs/atomic/best_first_status.json" "gdrive:${STATUS_REMOTE}" --quiet || true
           fi
-          if [ -f data/solver.log ]; then
-            tail -n 200 data/solver.log > data/solver_tail.log 2>/dev/null || true
-            rclone copyto "data/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || true
+          if [ -f data/runs/atomic/solver.log ]; then
+            tail -n 200 data/runs/atomic/solver.log > data/runs/atomic/solver_tail.log 2>/dev/null || true
+            rclone copyto "data/runs/atomic/solver_tail.log" "gdrive:${LOG_REMOTE}" --quiet || true
           fi
 
       - name: Write Solver Step Summary
         if: always()
         run: |
-          if [ -f data/best_first_status.json ]; then
+          if [ -f data/runs/atomic/best_first_status.json ]; then
             {
               echo "### Best-First Atomic Solver Checkpoint"
               echo "- **Line:** \`${{ github.event.inputs.target_line }}\`"
-              echo "- **Elapsed:** $(jq -r '.elapsed_seconds' data/best_first_status.json)s"
-              echo "- **Nodes explored:** $(jq -r '.nodes_explored' data/best_first_status.json)"
-              echo "- **Engine evals:** $(jq -r '.engine_evals' data/best_first_status.json) (cache: $(jq -r '.cache_hits' data/best_first_status.json), DB reuse: $(jq -r '.db_reuse_hits' data/best_first_status.json))"
-              echo "- **Mates found:** $(jq -r '.mates_found' data/best_first_status.json)"
-              echo "- **TB hits:** $(jq -r '.tb_hits' data/best_first_status.json)"
-              echo "- **Cycles backtracked:** $(jq -r '.cycles_backtracked' data/best_first_status.json)"
-              echo "- **Interrupted (timeout):** $(jq -r '.interrupted' data/best_first_status.json)"
+              echo "- **Elapsed:** $(jq -r '.elapsed_seconds' data/runs/atomic/best_first_status.json)s"
+              echo "- **Nodes explored:** $(jq -r '.nodes_explored' data/runs/atomic/best_first_status.json)"
+              echo "- **Engine evals:** $(jq -r '.engine_evals' data/runs/atomic/best_first_status.json) (cache: $(jq -r '.cache_hits' data/runs/atomic/best_first_status.json), DB reuse: $(jq -r '.db_reuse_hits' data/runs/atomic/best_first_status.json))"
+              echo "- **Mates found:** $(jq -r '.mates_found' data/runs/atomic/best_first_status.json)"
+              echo "- **TB hits:** $(jq -r '.tb_hits' data/runs/atomic/best_first_status.json)"
+              echo "- **Cycles backtracked:** $(jq -r '.cycles_backtracked' data/runs/atomic/best_first_status.json)"
+              echo "- **Interrupted (timeout):** $(jq -r '.interrupted' data/runs/atomic/best_first_status.json)"
               echo ""
               echo '```json'
-              cat data/best_first_status.json
+              cat data/runs/atomic/best_first_status.json
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -369,15 +374,15 @@ jobs:
           name: atomic-solver-status-${{ github.run_number }}
           retention-days: 14
           path: |
-            data/best_first_status.json
+            data/runs/atomic/best_first_status.json
 
       - name: Compress Atomic.db (fallback on Drive upload failure)
         if: always() && steps.push-db.outcome == 'failure'
         run: |
-          if [ -f data/Atomic.db ]; then
-            echo "Drive upload failed; compressing data/Atomic.db as fallback artifact..."
-            gzip -1 -k -f data/Atomic.db
-            ls -lh data/Atomic.db.gz
+          if [ -f data/databases/Atomic.db ]; then
+            echo "Drive upload failed; compressing data/databases/Atomic.db as fallback artifact..."
+            gzip -1 -k -f data/databases/Atomic.db
+            ls -lh data/databases/Atomic.db.gz
           fi
 
       - name: Upload Atomic.db Fallback Artifact
@@ -387,7 +392,7 @@ jobs:
           name: atomic-db-fallback-${{ github.run_number }}
           retention-days: 7
           path: |
-            data/Atomic.db.gz
+            data/databases/Atomic.db.gz
           compression-level: 0
 
       - name: Chain Next Solver Run
@@ -396,12 +401,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REMAINING: ${{ github.event.inputs.remaining_chains }}
         run: |
-          if [ ! -f data/best_first_status.json ]; then
+          if [ ! -f data/runs/atomic/best_first_status.json ]; then
             echo "No status file found; not chaining."
             exit 0
           fi
 
-          INTERRUPTED=$(jq -r '.interrupted' data/best_first_status.json)
+          INTERRUPTED=$(jq -r '.interrupted' data/runs/atomic/best_first_status.json)
           if [ "$INTERRUPTED" != "true" ]; then
             echo "Solver finished naturally (interrupted=${INTERRUPTED}); not chaining."
             exit 0

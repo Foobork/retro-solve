@@ -23,7 +23,7 @@ unattended operation:
 4. No fixed 20-ply depth cutoff: keeps expanding as long as the attacker's
    evaluation remains winning (>= min_win_cp, default +200 cp) or hits a
    confirmed forced mate / tablebase win (up to a high safety cap, e.g., 100 plies).
-5. Local SQLite persistence (`data/Atomic.db`) with exact retrograde minimax
+5. Local SQLite persistence (`data/databases/Atomic.db`) with exact retrograde minimax
    backpropagation (`solve_bfen`) and periodic checkpointing to persistent
    storage (`~/.gemini/Atomic.db`).
 """
@@ -115,18 +115,18 @@ class PositionEval:
 class UnattendedBestFirstSolver:
     def __init__(
         self,
-        db_path: str = "data/Atomic.db",
+        db_path: str = "data/databases/Atomic.db",
         backup_db_path: Optional[str] = "/home/antigravity/.gemini/Atomic.db",
         tb_dir: str = "data/tablebases/atomic",
         tb_remote_url: Optional[str] = None,
         engine_binary: str = "./fairy-stockfish",
-        nnue_path: str = "atomic-2cf13ff256cc.nnue",
+        nnue_path: str = "data/nnue/atomic-2cf13ff256cc.nnue",
         engine_depth: int = 16,
         multipv: int = 5,
         min_win_cp: int = 200,
         max_depth: int = 200,
         backtrack_on_any_failure: bool = True,
-        status_file: str = "data/best_first_status.json",
+        status_file: str = "data/runs/atomic/best_first_status.json",
         backup_interval_sec: float = 600.0,
         timeout_minutes: float = 0.0,
         threads: int = 2,
@@ -1517,7 +1517,7 @@ def main():
         help="Starting move line in SAN or UCI (e.g. 'Nf3 d6' or 'g1f3 d7d6')",
     )
     parser.add_argument("--fen", type=str, default=None, help="Starting FEN (overrides --line)")
-    parser.add_argument("--db", type=str, default="data/Atomic.db", help="Local SQLite database path")
+    parser.add_argument("--db", type=str, default="data/databases/Atomic.db", help="Local SQLite database path")
     parser.add_argument(
         "--backup-db",
         type=str,
@@ -1544,7 +1544,7 @@ def main():
         help="Optional wall-clock timeout in minutes before clean checkpoint exit (0 = unlimited)",
     )
     parser.add_argument("--engine", type=str, default="./fairy-stockfish", help="Path to Fairy-Stockfish binary")
-    parser.add_argument("--nnue", type=str, default="atomic-2cf13ff256cc.nnue", help="Path to Atomic NNUE file")
+    parser.add_argument("--nnue", type=str, default="data/nnue/atomic-2cf13ff256cc.nnue", help="Path to Atomic NNUE file")
     parser.add_argument("--depth", type=int, default=16, help="Fairy-Stockfish search depth (default 16)")
     parser.add_argument("--multipv", type=int, default=5, help="MultiPV count for candidate moves (default 5)")
     parser.add_argument(
@@ -1568,7 +1568,7 @@ def main():
     parser.add_argument(
         "--status-file",
         type=str,
-        default="data/best_first_status.json",
+        default="data/runs/atomic/best_first_status.json",
         help="JSON status checkpoint file",
     )
     parser.add_argument("--threads", type=int, default=2, help="Engine threads")

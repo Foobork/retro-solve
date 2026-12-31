@@ -308,7 +308,7 @@ def main():
     parser = argparse.ArgumentParser(description="Inspect Atomic Chess Subtree Proof Progress")
     parser.add_argument("--line", type=str, default="g1f3 d7d6", help="UCI move sequence (default: 'g1f3 d7d6')")
     parser.add_argument("--fen", type=str, default=None, help="Direct FEN string")
-    parser.add_argument("--db", type=str, default="data/Atomic.db", help="Path to SQLite database")
+    parser.add_argument("--db", type=str, default="data/databases/Atomic.db", help="Path to SQLite database")
     parser.add_argument("--json", action="store_true", help="Output summary as JSON")
     args = parser.parse_args()
 

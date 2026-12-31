@@ -227,8 +227,9 @@ void main() {
     await dbService.solveGlobalCsr();
 
     final parentRow = await dbService.getNode(parentBfen);
-    expect(parentRow!['computed_result'], isNull);
-    expect(parentRow['computed_dtw'], isNull);
+    expect(GameResult.fromInt(parentRow!['computed_result'] as int?), isNull);
+    expect(parentRow['computed_result'], equals(2));
+    expect(parentRow['computed_dtw'], equals(2));
   });
 
   test('CsrGraphSolver marks position as lost when ALL alternatives are proven losses', () async {

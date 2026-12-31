@@ -5,7 +5,7 @@ import 'package:retro_solve/persistence/db_init.dart';
 
 void main() {
   setUpAll(() async {
-    final dbPath = resolvePlatformDbPath('data/Antichess.db');
+    final dbPath = resolvePlatformDbPath('data/databases/Antichess.db');
     await DatabaseService.instance.init(dbPath);
   });
 
